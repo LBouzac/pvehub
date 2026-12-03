@@ -108,7 +108,7 @@ struct GuestDetail: View {
             }
             if hub.hermes {
                 Section {
-                    Button { askHermes(g) } label: { LinkRow(symbol: "bubble.left.fill", color: .indigo, title: "Demander à Hermes") }
+                    Button { askHermes(g) } label: { LinkRow(symbol: "bubble.left.fill", color: .indigo, title: "Demander à l'assistant") }
                 }
             }
             Section("Ressources") {

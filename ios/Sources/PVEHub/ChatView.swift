@@ -1,6 +1,6 @@
 import SwiftUI
 
-// MARK: - Modèle des conversations Hermes (gardées sur le serveur : les mêmes sur tous les appareils)
+// MARK: - Modèle des conversations (gardées sur le serveur : les mêmes sur tous les appareils)
 struct Approval {
     var command = ""
     var description = ""
@@ -18,6 +18,7 @@ struct Msg: Identifiable {
     var approvals: [Approval] = []
     var typing = false
     var runId: String?
+    var by: String?            // nom du fournisseur qui a répondu
     var done: [String: String] = [:]
 
     init(role: String, content: String, sent: String? = nil, typing: Bool = false) {
@@ -33,6 +34,7 @@ struct Msg: Identifiable {
         }
         typing = j.typing.bool
         runId = j.runId.isNil ? nil : j.runId.str
+        by = j.by.isNil ? nil : j.by.str
         done = j.done.dict.mapValues { J($0).str }
     }
     /// « en cours » n'est enregistré que pour une réponse suivie par le serveur : elle pourra reprendre
@@ -48,6 +50,7 @@ struct Msg: Identifiable {
             }
         }
         if let runId { d["runId"] = runId; if typing { d["typing"] = true } }
+        if let by { d["by"] = by }
         if !done.isEmpty { d["done"] = done }
         return d
     }
@@ -57,6 +60,7 @@ struct Conv {
     var id: String?
     var title = ""
     var report: String?
+    var ai: AiChoice?           // fournisseur et modèle choisis pour cette conversation
     var messages: [Msg] = []
 }
 
@@ -90,13 +94,18 @@ final class ChatModel: ObservableObject {
     func openConv(_ id: String, quiet: Bool = false) async {
         do {
             let c = try await API.shared.get("/api/chats/get", ["id": id])
-            setConv(Conv(id: c.id, title: c.title.str, report: c.report.isNil ? nil : c.report.str, messages: c.messages.arr.map { Msg($0) }))
+            setConv(Conv(id: c.id, title: c.title.str, report: c.report.isNil ? nil : c.report.str, ai: hub.aiChoice(c.ai), messages: c.messages.arr.map { Msg($0) }))
             if !quiet { hub.tab = .chat; hub.chatPath = NavigationPath() }
             resumeRuns()
             await autoLxc()
         } catch { if !quiet { hub.fail(error) } }
     }
     func newConv() { setConv(Conv()) }
+    /// Assistant de la conversation, sinon celui des nouvelles conversations (Réglages)
+    var currentAi: AiChoice? {
+        if let c = conv.ai, hub.aiProvider(c.provider) != nil { return c }
+        return hub.aiChoice(hub.ai?.default ?? J(nil))
+    }
     func deleteConv(_ id: String) async {
         do { try await API.shared.post("/api/chats/delete", ["id": id]) } catch { hub.fail(error); return }
         chats.removeAll { $0.id == id }
@@ -130,7 +139,7 @@ final class ChatModel: ObservableObject {
         let entry: [String: Any] = ["id": conv.id!, "title": conv.title, "updated": Date().timeIntervalSince1970, "count": conv.messages.count, "report": conv.report ?? ""]
         chats.removeAll { $0.id == conv.id }
         chats.insert(J(entry), at: 0)
-        let body: [String: Any] = ["id": conv.id!, "title": conv.title, "report": orNull(conv.report), "messages": conv.messages.map(\.json)]
+        let body: [String: Any] = ["id": conv.id!, "title": conv.title, "report": orNull(conv.report), "ai": orNull(conv.ai?.json), "messages": conv.messages.map(\.json)]
         saveTask?.cancel()
         saveTask = Task {
             try? await Task.sleep(for: .milliseconds(400))
@@ -150,11 +159,14 @@ final class ChatModel: ObservableObject {
         save()  // la question est gardée même si l'app se ferme
         let history: [[String: Any]] = conv.messages.filter { ($0.role == "user" || $0.role == "assistant") && !($0.sent ?? $0.content).isEmpty }
             .map { ["role": $0.role, "content": $0.sent ?? $0.content] }
-        conv.messages.append(Msg(role: "assistant", content: "", typing: true))
+        let ai = currentAi
+        var reply = Msg(role: "assistant", content: "", typing: true)
+        reply.by = hub.aiProvider(ai?.provider)?.name.str
+        conv.messages.append(reply)
         let idx = conv.messages.count - 1
         busy = true
         do {
-            let r = try await API.shared.post("/api/chat", ["messages": history, "conv": orNull(conv.id)])
+            let r = try await API.shared.post("/api/chat", ["messages": history, "conv": orNull(conv.id), "provider": orNull(ai?.provider), "model": orNull(ai?.model)])
             conv.messages[idx].runId = r.run_id.str
             save()  // le serveur suit la réponse : l'app peut se fermer
             follow(r.run_id.str)
@@ -211,11 +223,11 @@ final class ChatModel: ObservableObject {
                             let ans = m.approvals.count < answered.count ? answered[m.approvals.count] : nil
                             m.approvals.append(Approval(command: j.command.str, description: j.description.str, choices: j.choices.strs, requestId: j.request_id.str, answer: ans))
                             paint(true)
-                            if ans == nil { Hub.shared.toast("🛡️ Hermes demande une autorisation") }
+                            if ans == nil { Hub.shared.toast("🛡️ \(m.by ?? "L'assistant") demande une autorisation") }
                         case "approval.responded":
                             if let k = m.approvals.firstIndex(where: { $0.answer == nil }) { m.approvals[k].answer = j.choice.str }
                         case "run.completed": if !j.output.str.isEmpty { m.content = j.output.str }
-                        case "run.failed", "run.interrupted": m.content += (m.content.isEmpty ? "" : "\n\n") + "⚠️ " + (j.error.str.isEmpty ? "Hermes a échoué" : j.error.str)
+                        case "run.failed", "run.interrupted": m.content += (m.content.isEmpty ? "" : "\n\n") + "⚠️ " + (j.error.str.isEmpty ? "L'assistant a échoué" : j.error.str)
                         case "run.cancelled": m.content += (m.content.isEmpty ? "" : "\n\n") + "_(annulé)_"
                         case "pvehub.end": ended = true
                         default: break
@@ -325,7 +337,7 @@ final class ChatModel: ObservableObject {
     func reportNow() async {
         let r: J
         do { r = try await API.shared.post("/api/report/now") } catch { hub.fail(error); return }
-        let t = hub.toast(hub.hermes ? "⏳ Hermes rédige le rapport…" : "⏳ Préparation du rapport…", seconds: 600)
+        let t = hub.toast(hub.hermes ? "⏳ L'assistant rédige le rapport…" : "⏳ Préparation du rapport…", seconds: 600)
         defer { hub.dismissToast(t) }
         for _ in 0..<100 {  // jusqu'à 5 min : Hermes peut prendre son temps
             try? await Task.sleep(for: .seconds(3))
@@ -335,11 +347,12 @@ final class ChatModel: ObservableObject {
     }
 }
 
-// MARK: - Écran Hermes
+// MARK: - Écran de l'assistant
 struct ChatView: View {
     @EnvironmentObject var hub: Hub
     @EnvironmentObject var chat: ChatModel
     @State private var perms = false
+    @State private var picking = false
     @FocusState private var focused: Bool
 
     private var hasReal: Bool { chat.conv.messages.contains { $0.role != "note" } }
@@ -349,8 +362,17 @@ struct ChatView: View {
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 10) {
-                        if !chat.conv.title.isEmpty && !chat.conv.messages.isEmpty {
-                            Text(chat.conv.title).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+                        HStack(spacing: 8) {
+                            if !hub.aiProviders.isEmpty {
+                                Button { picking = true } label: {
+                                    Label(hub.aiLabel(chat.currentAi), systemImage: "chevron.down").labelStyle(TrailingIcon()).lineLimit(1)
+                                }
+                                .buttonStyle(.bordered).font(.subheadline)
+                                .accessibilityLabel("Assistant : \(hub.aiLabel(chat.currentAi)). Changer")
+                            }
+                            if !chat.conv.title.isEmpty && !chat.conv.messages.isEmpty {
+                                Text(chat.conv.title).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+                            }
                         }
                         if chat.conv.messages.isEmpty { empty }
                         ForEach(Array(chat.conv.messages.enumerated()), id: \.element.id) { i, m in
@@ -370,7 +392,7 @@ struct ChatView: View {
                 .onAppear { proxy.scrollTo("bottom", anchor: .bottom) }
             }
             .safeAreaInset(edge: .bottom) { composer }
-            .navigationTitle("Hermes")
+            .navigationTitle("Assistant")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
@@ -383,13 +405,16 @@ struct ChatView: View {
             }
             .navigationDestination(for: Route.self) { destination($0) }
             .sheet(isPresented: $perms) { PermsSheet() }
+            .sheet(isPresented: $picking) {
+                AiPicker(current: chat.currentAi) { c in if let c { chat.conv.ai = c; chat.save() } }
+            }
             .onChange(of: chat.prompt) { _, p in if !p.isEmpty && !focused { focused = true } }
         }
     }
 
     private var empty: some View {
         VStack(spacing: 14) {
-            Text("Demande à Hermes comment va ton serveur, ou ce qu'il ferait.").foregroundStyle(.secondary).multilineTextAlignment(.center)
+            Text("Demande à l'assistant comment va ton serveur, ou ce qu'il ferait.").foregroundStyle(.secondary).multilineTextAlignment(.center)
             ForEach(["Comment va mon serveur ?", "Quelle machine consomme le plus ?"], id: \.self) { ex in
                 Button(ex) { Task { await chat.send(ex) } }.buttonStyle(.bordered)
             }
@@ -539,16 +564,24 @@ struct MessageView: View {
     private static let CHOICE = ["once": "Autoriser", "session": "Pour la session", "always": "Toujours", "deny": "Refuser"]
     private func approvalCard(_ i: Int) -> some View {
         let ap = m.approvals[i]
-        return Card(symbol: "checkmark.shield.fill", title: "Hermes demande l'autorisation") {
+        // réponse d'un fournisseur direct (run « pvh_ ») : « Pour cette conversation » vaut pour ses commandes suivantes
+        let local = m.runId?.hasPrefix("pvh_") ?? false
+        let label = { (c: String) -> String in local && c == "session" ? "Pour cette conversation" : Self.CHOICE[c] ?? c }
+        let who = m.by ?? "Hermes"
+        return Card(symbol: "checkmark.shield.fill", title: local ? "\(who) veut lancer une commande" : "\(who) demande l'autorisation") {
             if !ap.description.isEmpty { Text(ap.description).font(.subheadline) }
             if !ap.command.isEmpty { Text(ap.command).font(.caption.monospaced()).textSelection(.enabled) }
             if let ans = ap.answer {
-                Text(ans == "deny" ? "✕ Refusé" : "✓ " + (Self.CHOICE[ans] ?? ans)).font(.subheadline).foregroundStyle(ans == "deny" ? Color.red : Color.green)
+                Text(ans == "deny" ? "✕ Refusé" : "✓ " + label(ans)).font(.subheadline).foregroundStyle(ans == "deny" ? Color.red : Color.green)
             } else if m.typing {
                 let choices = ap.choices.isEmpty ? ["once", "deny"] : ap.choices
-                FlowButtons(options: choices.map { Self.CHOICE[$0] ?? $0 }, primary: "Autoriser") { label in
-                    let c = choices.first { (Self.CHOICE[$0] ?? $0) == label } ?? label
+                FlowButtons(options: choices.map(label), primary: "Autoriser") { l in
+                    let c = choices.first { label($0) == l } ?? l
                     Task { await chat.answerApproval(msg: m.id, index: i, choice: c) }
+                }
+                if local {
+                    Text("« Pour cette conversation » : ses commandes suivantes partiront sans te demander jusqu'à la fin de ce chat.")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
             } else {
                 Text("Demande expirée").font(.subheadline).foregroundStyle(.secondary)
@@ -640,7 +673,7 @@ struct ChatsView: View {
     }
 }
 
-// MARK: - Autorisations de Hermes
+// MARK: - Autorisations de l'assistant
 struct PermsSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var auto: [String: Bool] = UserDefaults.standard.dictionary(forKey: "auto") as? [String: Bool] ?? [:]
@@ -652,12 +685,12 @@ struct PermsSheet: View {
                     ForEach(Hub.AUTO_OK, id: \.0) { k, l in
                         Toggle(l, isOn: Binding(get: { auto[k] ?? false }, set: { auto[k] = $0; UserDefaults.standard.set(auto, forKey: "auto") }))
                     }
-                } header: { Text("Hermes peut, sans demander") } footer: {
-                    Text("Quand Hermes propose une de ces actions, elle s'exécute tout de suite. Forcer l'arrêt, restaurer et supprimer demandent toujours ta confirmation.")
+                } header: { Text("L'assistant peut, sans demander") } footer: {
+                    Text("Quand l'assistant propose une de ces actions, elle s'exécute tout de suite. Forcer l'arrêt, restaurer et supprimer demandent toujours ta confirmation.")
                 }
                 Section {
                     LinkRow(symbol: "checkmark.shield.fill", color: .orange, title: "Validation dans la conversation",
-                            subtitle: "Quand Hermes veut lancer une commande sensible sur sa machine, une demande apparaît : Autoriser, Pour la session, Toujours ou Refuser.")
+                            subtitle: "Chaque commande que l'assistant veut lancer attend ton accord : Autoriser, Pour cette conversation ou Refuser. Avec Hermes, « Toujours » est aussi proposé.")
                 } header: { Text("Ses propres commandes") } footer: {
                     Text("« Toujours » est retenu par Hermes lui-même ; pour l'annuler, modifie sa configuration.")
                 }

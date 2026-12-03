@@ -96,7 +96,7 @@ struct Root: View {
             }
         }
         .onChange(of: phase) { _, p in
-            // en arrière-plan, le serveur continue la réponse de Hermes et notifie ; on s'y raccroche au retour
+            // en arrière-plan, le serveur continue la réponse de l'assistant et notifie ; on s'y raccroche au retour
             if p == .background { chat.stopFollowing() } else if p == .active { chat.resumeRuns() }
         }
     }
@@ -111,7 +111,7 @@ struct MainTabs: View {
             AppsView().tabItem { Label("Apps", systemImage: "square.grid.2x2.fill") }.tag(Tab.apps)
             ExecView().tabItem { Label("Commandes", systemImage: "apple.terminal") }.tag(Tab.exec)
             if hub.hermes {
-                ChatView().tabItem { Label("Hermes", systemImage: "bubble.left.fill") }.tag(Tab.chat)
+                ChatView().tabItem { Label("Assistant", systemImage: "bubble.left.fill") }.tag(Tab.chat)
             }
         }
         .sheet(isPresented: $hub.showSettings) { SettingsView() }

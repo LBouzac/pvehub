@@ -172,6 +172,7 @@ assert not srv.RE_SLUG.match("jellyfin; rm -rf /") and srv.RE_SLUG.match("home-a
 # rapport du matin : une fois par jour à l'heure choisie ; un état partiel ne fait pas planter la surveillance
 import datetime, tempfile
 srv.DATA_DIR = tempfile.mkdtemp()
+srv.AI_FILE, srv.APP_FILE = os.path.join(srv.DATA_DIR, "assistant.json"), os.path.join(srv.DATA_DIR, "app.json")
 srv.APPS_SEEN_FILE = os.path.join(srv.DATA_DIR, "seen.json")
 srv.EVENTS_FILE = os.path.join(srv.DATA_DIR, "events.json")
 srv.ALERTS_FILE, srv.REPORTS_FILE = os.path.join(srv.DATA_DIR, "a.json"), os.path.join(srv.DATA_DIR, "r.json")
@@ -288,16 +289,40 @@ for bad in ({"id": "../etc", "messages": []}, {"id": "aaaa1111", "messages": "x"
         pass
 srv.r_chat_delete({"id": "aaaa1111"})
 assert [x["id"] for x in srv.r_chats({})["chats"]] == ["bbbb2222"]
-# Hermes désactivable : l'onglet disparaît et les appels sont refusés
-srv.APP_FILE, srv.HERMES_URL = os.path.join(srv.DATA_DIR, "app.json"), "http://h:8642"
-assert srv.hermes_on()
-assert srv.r_app_settings({"hermes": False})["hermes"] is False and not srv.hermes_on()
+# assistant : Hermes de .env repris une seule fois, clé jamais renvoyée, fichier 0600, interrupteur (ancien nom « hermes » compris)
+os.remove(srv.AI_FILE) if os.path.exists(srv.AI_FILE) else None
+srv.HERMES_URL, srv.HERMES_KEY = "http://h:8642", "hermes-cle-secrete-1234"
+st = srv.ai_state()
+assert [p["type"] for p in st["providers"]] == ["hermes"] and st["default"] == st["report"] == {"provider": "hermes", "model": ""}
+assert os.stat(srv.AI_FILE).st_mode & 0o777 == 0o600
+pub = srv.r_assistant({})
+assert "hermes-cle-secrete" not in str(pub) and pub["providers"][0]["key"] == "••••1234", pub
+assert srv.hermes_on() and srv.r_app_settings({"hermes": False})["hermes"] is False and not srv.hermes_on()
+assert srv.r_app_settings({"hermes": True})["hermes"] and srv.hermes_on()
+srv.HERMES_URL = ""
+assert len(srv.ai_state()["providers"]) == 1                       # reprise faite une fois pour toutes
+# fournisseurs : préréglage, clé gardée si vide, adresse changée = clé à retaper, entrées vérifiées
+ds = srv.r_assistant_provider({"preset": "deepseek", "key": "sk-deepseek-0000-abcd"})["id"]
+P = srv.ai_provider(srv.ai_state(), ds)
+assert (P["type"], P["url"], P["key"], P["name"]) == ("openai", "https://api.deepseek.com", "sk-deepseek-0000-abcd", "DeepSeek"), P
+srv.r_assistant_provider({"id": ds, "preset": "deepseek", "name": "DS"})
+assert srv.ai_provider(srv.ai_state(), ds)["key"] == "sk-deepseek-0000-abcd" and srv.ai_provider(srv.ai_state(), ds)["name"] == "DS"
+for bad in ({"id": ds, "preset": "deepseek", "url": "https://evil.example/v1"}, {"preset": "nope"}, {"preset": "custom", "url": "ftp://x"},
+            {"preset": "custom"}, {"preset": "openai", "key": "a b"}, {"id": "absent", "preset": "openai"}):
+    try:
+        srv.r_assistant_provider(bad); raise AssertionError(bad)
+    except srv.ApiError:
+        pass
+srv.r_assistant_provider({"id": ds, "preset": "deepseek", "url": "https://other.example/v1", "key": "sk-nouvelle-cle-5678"})
+assert srv.ai_provider(srv.ai_state(), ds)["url"] == "https://other.example/v1"
+srv.r_assistant_settings({"default": {"provider": ds, "model": "deepseek-chat"}, "report": None})
+assert srv.ai_state()["default"] == {"provider": ds, "model": "deepseek-chat"} and srv.ai_state()["report"] is None
 try:
-    srv.hermes("GET", "/x"); raise AssertionError("Hermes appelé alors que désactivé")
-except srv.ApiError as e:
-    assert "désactivé" in e.msg
-srv.r_app_settings({"hermes": True}); srv.HERMES_URL = ""
-assert not srv.hermes_on()                                        # pas configuré : jamais actif
+    srv.r_assistant_settings({"default": {"provider": "zzz", "model": "x"}}); raise AssertionError("fournisseur inconnu accepté")
+except srv.ApiError:
+    pass
+srv.r_assistant_delete({"id": ds})
+assert srv.ai_state()["default"] == {"provider": "hermes", "model": ""} and not srv.ai_provider(srv.ai_state(), ds)
 # même ID réutilisé par Proxmox pour une autre machine : jamais désinstallée par erreur
 assert srv.same_guest({"guest": "2fauth"}, {"name": "2fauth"}) and not srv.same_guest({"guest": "2fauth"}, {"name": "nas"})
 assert srv.same_guest({}, {"name": "x"}) and not srv.same_guest({"guest": "x"}, None)
@@ -435,7 +460,8 @@ srv.write_json(srv.CHATS_FILE, {"cafe0001": {"id": "cafe0001", "title": "t", "up
 def stream(*evs):
     body = "".join(f"data: {_j.dumps(e)}\n\n" for e in evs).encode()
     return contextlib.closing(io.BytesIO(body)) if False else io.BytesIO(body)
-srv._runs["run_x"] = {"events": [], "done": False, "conv": "cafe0001", "listeners": 0, "at": 0, "cond": srv.threading.Condition()}
+HP = srv.ai_provider(srv.ai_state(), "hermes")
+srv.new_run("run_x", "cafe0001", HP)
 srv.pump_run("run_x", stream({"event": "tool.started", "tool": "terminal"}, {"event": "approval.request", "command": "pct reboot 103"},
                              {"event": "approval.responded", "choice": "once"}, {"event": "message.delta", "delta": "C'est "},
                              {"event": "run.completed", "output": "C'est fait **jellyfin** redémarré"}))
@@ -446,7 +472,8 @@ assert [p[0] for p in pushes] == ["🛡️ Hermes attend ton autorisation", "�
 assert pushes[1][1] == "C'est fait jellyfin redémarré"
 # quelqu'un regarde : pas de notification ; Hermes coupe sans fin : réponse close proprement
 pushes.clear()
-srv._runs["run_y"] = {"events": [], "done": False, "conv": None, "listeners": 1, "at": 0, "cond": srv.threading.Condition()}
+srv.new_run("run_y", None, HP)
+srv._runs["run_y"]["listeners"] = 1
 srv.pump_run("run_y", stream({"event": "message.delta", "delta": "début"}))
 assert pushes == [] and srv._runs["run_y"]["events"][-1]["event"] == "run.interrupted"
 # un appareil en retard ne remplace pas une réponse terminée par sa version « en cours »
@@ -499,3 +526,195 @@ assert srv.check_downloads(known, [{"hash": "a", "name": "A.2020", "progress": 0
 assert [t for t, _, _ in srv.check_downloads(known, [{"hash": "a", "name": "A.2020", "progress": 1}])] == ["✅ Téléchargement terminé"]
 assert srv.check_downloads(known, [{"hash": "a", "progress": 1}]) == [] and srv.check_downloads(known, []) == [] and known == {}
 assert "qb_pass" not in srv.public_settings({"qb_pass": "x"}) and srv.public_settings({"qb_pass": "x"})["qb_pass_set"]
+
+# ---------------------------------------------------------------- assistant direct : faux fournisseurs locaux (sans clé ni frais)
+import http.server, threading
+A = srv.assistant
+m = A.mask('DB_PASSWORD=hunter2\n"api_key": "abc"\nAuthorization: Bearer xyz.123\nport=8080\n'
+           '-----BEGIN OPENSSH PRIVATE KEY-----\nAAA\n-----END OPENSSH PRIVATE KEY-----')
+assert not any(x in m for x in ("hunter2", "abc", "xyz", "AAA")) and "port=8080" in m and "DB_PASSWORD=•••" in m, m
+assert A.clip("x" * 9000).startswith("(…début coupé…)") and len(A.clip("x" * 9000)) < 8100 and A.clip("ok") == "ok"
+for bad in ({"target": "lxc", "command": "ls"}, {"target": "root", "command": "ls"}, {"target": "host", "command": " "}, None,
+            {"target": "qemu", "vmid": "101", "command": "ls"}, {"target": "host", "command": "x" * 5000}):
+    assert A.check_args(bad), bad
+assert A.check_args({"target": "lxc", "vmid": 101, "command": "ls", "reason": "r"}) is None
+assert "Limite" in A.tool_result({"target": "host", "command": "ls"}, {"n": A.MAX_CMDS}, lambda a: "once", lambda a: (0, ""))
+
+
+class FakeAI(http.server.BaseHTTPRequestHandler):
+    """Rejoue FakeAI.script (une réponse par requête POST) ; garde chaque requête dans FakeAI.calls."""
+    script, calls = [], []
+
+    def log_message(self, *a):
+        pass
+
+    def reply(self, ctype, body):
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        self.reply("application/json", _j.dumps({"data": [{"id": "m-b", "type": "model"}, {"id": "m-a", "type": "model"}],
+                                                 "has_more": False, "first_id": "m-b", "last_id": "m-a"}).encode())
+
+    def do_POST(self):
+        req = _j.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        FakeAI.calls.append({"path": self.path, "auth": self.headers.get("Authorization") or self.headers.get("x-api-key"),
+                             "beta": self.headers.get("anthropic-beta"), "body": req})
+        out = FakeAI.script.pop(0)
+        self.reply("text/event-stream" if req.get("stream") else "application/json", out.encode())
+
+
+fake = http.server.ThreadingHTTPServer(("127.0.0.1", 0), FakeAI)
+threading.Thread(target=fake.serve_forever, daemon=True).start()
+BASE_URL = f"http://127.0.0.1:{fake.server_address[1]}"
+
+
+def oai(*chunks):  # flux au format OpenAI
+    return "".join(f"data: {_j.dumps({'choices': [{'index': 0, 'delta': c}]})}\n\n" for c in chunks) + "data: [DONE]\n\n"
+
+
+def call(cmd, vmid=101, idx=0, cid="call_1"):
+    args = _j.dumps({"target": "lxc", "vmid": vmid, "command": cmd, "reason": "voir le disque"})
+    return {"tool_calls": [{"index": idx, "id": cid, "type": "function", "function": {"name": "run_command", "arguments": args[:15]}}]}, \
+           {"tool_calls": [{"index": idx, "function": {"arguments": args[15:]}}]}
+
+
+def answer(run_id, choice):
+    """Attend la demande d'autorisation puis répond comme l'app."""
+    for _ in range(200):
+        req = [e for e in srv._runs[run_id]["events"] if e.get("event") == "approval.request"]
+        if len(req) > len([e for e in srv._runs[run_id]["events"] if e.get("event") == "approval.responded"]):
+            return srv.r_approval({"run_id": run_id, "choice": choice, "request_id": req[-1]["request_id"]})
+        srv.time.sleep(0.02)
+    raise AssertionError("pas de demande d'autorisation")
+
+
+ran, pushes[:] = [], []
+srv.exec_command = lambda typ, vmid, cmd: ran.append((typ, vmid, cmd)) or (0, "/dev/sda1 80%\nTOKEN=abc123")
+srv.EXEC_ENABLED = True
+OP = srv.r_assistant_provider({"preset": "custom", "name": "Mistral", "url": BASE_URL + "/v1", "key": "sk-mistral-test-0001"})["id"]
+assert srv.r_assistant_models({"id": OP})["models"] == ["m-a", "m-b"]
+srv.write_json(srv.CHATS_FILE, {"beef0001": {"id": "beef0001", "title": "t", "updated": 0, "messages": [
+    {"role": "user", "content": "Mon disque ?"}, {"role": "assistant", "content": "", "typing": True, "runId": "pvh_1"}]}})
+
+# enquête au format OpenAI : texte -> commande -> accord -> sortie (secrets masqués) renvoyée -> réponse finale
+FakeAI.script[:] = [oai({"content": "Je regarde."}, *call("df -h")), oai({"content": "Le disque est à 80 %."})]
+srv.new_run("pvh_1", "beef0001", srv.ai_provider(srv.ai_state(), OP), local=True)
+t = threading.Thread(target=srv.agent_run, args=("pvh_1", "m-a", "SYS", [{"role": "user", "content": "Mon disque ?"}]))
+t.start(); answer("pvh_1", "once"); t.join(5)
+evs = srv._runs["pvh_1"]["events"]
+assert [e["event"] for e in evs if e["event"] != "message.delta"] == ["approval.request", "approval.responded", "tool.started", "run.completed"], evs
+ap = next(e for e in evs if e["event"] == "approval.request")
+assert ap["command"] == "df -h" and ap["description"] == "CT 101 — voir le disque" and ap["choices"] == ["once", "session", "deny"], ap
+assert ran == [("lxc", 101, "df -h")] and srv._runs["pvh_1"]["done"]
+c1, c2 = FakeAI.calls[-2:]
+assert c1["path"] == "/v1/chat/completions" and c1["auth"] == "Bearer sk-mistral-test-0001" and c1["body"]["model"] == "m-a"
+assert c1["body"]["messages"][0] == {"role": "system", "content": "SYS"} and c1["body"]["tools"][0]["function"]["name"] == "run_command"
+tool_msg = c2["body"]["messages"][-1]
+assert tool_msg["role"] == "tool" and tool_msg["tool_call_id"] == "call_1" and "TOKEN=•••" in tool_msg["content"] and "abc123" not in tool_msg["content"], tool_msg
+assert c2["body"]["messages"][-2]["tool_calls"][0]["function"]["arguments"].endswith('"voir le disque"}')
+msg = srv.r_chat_get({"id": "beef0001"})["messages"][1]
+assert msg["content"] == "Je regarde.\n\nLe disque est à 80 %." and msg["tools"] == ["CT 101 · df -h → 0"] and msg["typing"] is False, msg
+assert [p[0] for p in pushes] == ["🛡️ Mistral attend ton autorisation", "💬 Mistral a répondu"], pushes
+assert srv.read_json(srv.EVENTS_FILE, [])[-1]["title"] == "Commande de Mistral"
+
+# refus : la commande ne part pas, l'IA le sait ; « Pour cette conversation » : la suite part sans demander
+ran[:] = []
+FakeAI.script[:] = [oai(*call("rm -rf /tmp/x")), oai({"content": "D'accord."})]
+srv.new_run("pvh_2", "beef0001", srv.ai_provider(srv.ai_state(), OP), local=True)
+t = threading.Thread(target=srv.agent_run, args=("pvh_2", "m-a", "SYS", [{"role": "user", "content": "Nettoie"}])); t.start()
+answer("pvh_2", "deny"); t.join(5)
+assert ran == [] and "refusé" in FakeAI.calls[-1]["body"]["messages"][-1]["content"]
+FakeAI.script[:] = [oai(*call("uptime")), oai(*call("free -m", cid="call_2")), oai({"content": "Fini."})]
+srv.new_run("pvh_3", "beef0001", srv.ai_provider(srv.ai_state(), OP), local=True)
+t = threading.Thread(target=srv.agent_run, args=("pvh_3", "m-a", "SYS", [{"role": "user", "content": "Charge ?"}])); t.start()
+answer("pvh_3", "session"); t.join(5)
+assert [c for _, _, c in ran] == ["uptime", "free -m"] and len([e for e in srv._runs["pvh_3"]["events"] if e["event"] == "approval.request"]) == 1
+try:
+    srv.r_approval({"run_id": "pvh_3", "choice": "once", "request_id": "zzz"}); raise AssertionError("demande inconnue acceptée")
+except srv.ApiError:
+    pass
+# sans réponse : refusé au bout du délai ; section Commandes coupée : aucun outil proposé à l'IA
+srv.ASK_TIMEOUT, ran[:] = 0.1, []
+FakeAI.script[:] = [oai(*call("ls")), oai({"content": "Ok."})]
+srv.new_run("pvh_4", None, srv.ai_provider(srv.ai_state(), OP), local=True)
+srv.agent_run("pvh_4", "m-a", "SYS", [{"role": "user", "content": "x"}])
+assert ran == [] and srv._runs["pvh_4"]["events"][-1]["event"] == "run.completed"
+srv.EXEC_ENABLED = False
+FakeAI.script[:] = [oai({"content": "Sans outil."})]
+srv.new_run("pvh_5", None, srv.ai_provider(srv.ai_state(), OP), local=True)
+srv.agent_run("pvh_5", "m-a", "SYS", [{"role": "user", "content": "x"}])
+assert "tools" not in FakeAI.calls[-1]["body"]
+# fournisseur en panne : réponse close avec le message d'erreur
+srv.r_assistant_provider({"id": OP, "preset": "custom", "url": "http://127.0.0.1:9/v1", "key": "sk-mistral-test-0001"})
+srv.new_run("pvh_6", None, srv.ai_provider(srv.ai_state(), OP), local=True)
+srv.agent_run("pvh_6", "m-a", "SYS", [{"role": "user", "content": "x"}])
+assert srv._runs["pvh_6"]["events"][-1]["event"] == "run.failed" and "injoignable" in srv._runs["pvh_6"]["events"][-1]["error"]
+# rapport du matin : réponse simple, sans outil
+srv.r_assistant_provider({"id": OP, "preset": "custom", "url": BASE_URL + "/v1", "key": "sk-mistral-test-0001"})
+FakeAI.script[:] = [_j.dumps({"choices": [{"message": {"role": "assistant", "content": "Tout va bien."}}]})]
+assert A.complete(srv.ai_provider(srv.ai_state(), OP), "m-a", "RAPPORT", "Rapport du jour") == "Tout va bien."
+assert FakeAI.calls[-1]["body"]["messages"][0]["content"] == "RAPPORT" and "tools" not in FakeAI.calls[-1]["body"]
+
+
+def sse(*evs):  # flux au format Anthropic
+    return "".join(f"event: {e['type']}\ndata: {_j.dumps(e)}\n\n" for e in evs)
+
+
+def claude_msg(blocks, stop):
+    evs = [{"type": "message_start", "message": {"id": "msg_1", "type": "message", "role": "assistant", "model": "claude-opus-5-5", "content": [],
+                                                 "stop_reason": None, "stop_sequence": None, "usage": {"input_tokens": 10, "output_tokens": 1}}}]
+    for i, (kind, val) in enumerate(blocks):
+        if kind == "text":
+            evs += [{"type": "content_block_start", "index": i, "content_block": {"type": "text", "text": ""}},
+                    {"type": "content_block_delta", "index": i, "delta": {"type": "text_delta", "text": val}}]
+        else:
+            evs += [{"type": "content_block_start", "index": i, "content_block": {"type": "tool_use", "id": "toolu_1", "name": "run_command", "input": {}}},
+                    {"type": "content_block_delta", "index": i, "delta": {"type": "input_json_delta", "partial_json": _j.dumps(val)}}]
+        evs.append({"type": "content_block_stop", "index": i})
+    return sse(*evs, {"type": "message_delta", "delta": {"stop_reason": stop, "stop_sequence": None}, "usage": {"output_tokens": 20}},
+               {"type": "message_stop"})
+
+
+if A.anthropic is None:
+    print("⚠️  SDK anthropic absent (pip install --target app/lib anthropic==2.16.0) : tests Claude sautés")
+else:
+    # Claude par le SDK : même enquête, secours de refus envoyé aux modèles qui l'acceptent, refus affiché
+    srv.EXEC_ENABLED, srv.ASK_TIMEOUT, ran[:] = True, 900, []
+    CP = srv.r_assistant_provider({"preset": "claude", "url": BASE_URL, "key": "sk-ant-test-0000-0001"})["id"]
+    assert srv.r_assistant_models({"id": CP})["models"] == ["m-b", "m-a"]
+    FakeAI.script[:] = [claude_msg([("text", "Je vérifie."), ("tool", {"target": "host", "command": "pct list", "reason": "liste"})], "tool_use"),
+                        claude_msg([("text", "Tout tourne.")], "end_turn")]
+    srv.new_run("pvh_7", None, srv.ai_provider(srv.ai_state(), CP), local=True)
+    t = threading.Thread(target=srv.agent_run, args=("pvh_7", "claude-opus-5-5", "SYS", [{"role": "assistant", "content": "Rapport"},
+                                                                                         {"role": "user", "content": "Et maintenant ?"}]))
+    t.start(); answer("pvh_7", "once"); t.join(10)
+    evs = srv._runs["pvh_7"]["events"]
+    assert ran == [("host", None, "pct list")] and evs[-1]["event"] == "run.completed", evs
+    assert "".join(e["delta"] for e in evs if e["event"] == "message.delta") == "Je vérifie.\n\nTout tourne."
+    c1, c2 = FakeAI.calls[-2:]
+    assert c1["path"].startswith("/v1/messages") and c1["auth"].endswith("sk-ant-test-0000-0001") and "server-side-fallback-2026-07-01" in (c1["beta"] or "")
+    assert c1["body"]["fallbacks"] == "default" and c1["body"]["system"] == "SYS" and c1["body"]["tools"][0]["eager_input_streaming"] is True
+    assert c1["body"]["messages"][0]["role"] == "user" and c1["body"]["cache_control"] == {"type": "ephemeral"}
+    res = c2["body"]["messages"][-1]["content"][0]
+    assert res["type"] == "tool_result" and res["tool_use_id"] == "toolu_1" and "TOKEN=•••" in res["content"], res
+    assert c2["body"]["messages"][-2]["content"][-1]["type"] == "tool_use"
+    srv.r_assistant_provider({"id": CP, "preset": "claude", "url": BASE_URL, "fallback": False})
+    FakeAI.script[:] = [claude_msg([("text", "Non.")], "refusal")]
+    srv.new_run("pvh_8", None, srv.ai_provider(srv.ai_state(), CP), local=True)
+    srv.agent_run("pvh_8", "claude-opus-5-5", "SYS", [{"role": "user", "content": "x"}])
+    assert "fallbacks" not in FakeAI.calls[-1]["body"] and "a refusé" in srv._runs["pvh_8"]["reply"]["content"]
+    FakeAI.script[:] = [_j.dumps({"id": "msg_2", "type": "message", "role": "assistant", "model": "claude-haiku-5-5", "stop_reason": "end_turn",
+                                  "stop_sequence": None, "content": [{"type": "text", "text": "Bonjour"}], "usage": {"input_tokens": 1, "output_tokens": 1}})]
+    assert A.complete(srv.ai_provider(srv.ai_state(), CP), "claude-haiku-5-5", "S", "U") == "Bonjour"
+# chaque conversation garde son fournisseur et son modèle
+srv.r_chat_save({"id": "beef0002", "messages": [{"role": "user", "content": "x"}], "ai": {"provider": OP, "model": "m-a"}})
+assert srv.r_chat_get({"id": "beef0002"})["ai"] == {"provider": OP, "model": "m-a"}
+srv.r_chat_save({"id": "beef0002", "messages": [{"role": "user", "content": "x"}]})
+assert srv.r_chat_get({"id": "beef0002"})["ai"] == {"provider": OP, "model": "m-a"}   # un appareil sans sélecteur ne l'efface pas
+assert srv._runs["pvh_1"]["reply"]["by"] == "Mistral"
+fake.shutdown()
+print("assistant ok")

@@ -28,6 +28,7 @@ final class Hub: ObservableObject {
     @Published var loggedIn = false
     @Published var starting = true
     @Published var ov: J?
+    @Published var ai: J?  // /api/assistant : fournisseurs, choix par défaut (clés jamais renvoyées)
     @Published var online = true
     @Published var sched: [J]?
     @Published var ver: J?
@@ -115,6 +116,7 @@ final class Hub: ObservableObject {
         do {
             ov = try await API.shared.get("/api/overview")
             online = true
+            if ai == nil { await loadAi() }
             if !hermes && tab == .chat { tab = .server }
         } catch {
             if (error as? APIError)?.message != "Non connecté" { online = false }

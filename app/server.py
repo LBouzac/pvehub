@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""PVE Hub — petite interface Proxmox + chat Hermes.
+"""PVE Hub — petite interface Proxmox + assistant IA (Hermes, Claude, format OpenAI).
 
-Aucune dépendance : uniquement la bibliothèque standard Python 3.9+.
+Bibliothèque standard Python 3.9+ ; seul Claude demande le SDK `anthropic` (installé dans lib/, voir assistant.py).
 Configuration via variables d'environnement ou fichier .env à côté du script.
 """
 import base64
@@ -26,6 +26,8 @@ import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+import assistant
+
 BASE = os.path.dirname(os.path.abspath(__file__))
 STATIC = os.path.join(BASE, "static")
 
@@ -47,7 +49,7 @@ load_env(os.environ.get("PVEHUB_ENV", os.path.join(BASE, ".env")))
 PVE_URL = os.environ.get("PVE_URL", "").rstrip("/")          # https://192.168.1.10:8006
 PVE_TOKEN = os.environ.get("PVE_TOKEN", "")                   # user@realm!id=secret
 PVE_VERIFY = os.environ.get("PVE_VERIFY_SSL", "false").lower() == "true"
-HERMES_URL = os.environ.get("HERMES_URL", "").rstrip("/")     # http://192.168.1.20:8642
+HERMES_URL = os.environ.get("HERMES_URL", "").rstrip("/")     # repris une fois dans data/assistant.json
 HERMES_KEY = os.environ.get("HERMES_KEY", "")
 APP_PASSWORD = os.environ.get("APP_PASSWORD", "")
 APP_SECRET = (os.environ.get("APP_SECRET") or secrets.token_hex(32)).encode()
@@ -120,26 +122,138 @@ def pve(method, path, params=None, timeout=30):
 APP_FILE = os.path.join(DATA_DIR, "app.json")  # réglages de l'app communs à tous les appareils
 
 
-def hermes_on():
-    """Hermes configuré (HERMES_URL) et non désactivé dans Réglages."""
-    return bool(HERMES_URL) and read_json(APP_FILE, {}).get("hermes", True)
+# Assistant : fournisseurs enregistrés dans data/assistant.json (clés comprises, fichier 0600, jamais renvoyées)
+#   {"enabled": bool, "providers": [{id, type, preset, name, url, key, fallback}], "default": {provider, model}, "report": {…}|null}
+AI_FILE = os.path.join(DATA_DIR, "assistant.json")
+_ai_lock = threading.Lock()
+RE_URL = re.compile(r"^https?://[^\s/?#]+[^\s]*$")
 
 
-def r_app_settings(d):
-    with _apps_lock:
-        st = read_json(APP_FILE, {})
-        if "hermes" in d:
-            st["hermes"] = bool(d["hermes"])
-        write_json(APP_FILE, st)
+def ai_state():
+    st = read_json(AI_FILE, None)
+    if not isinstance(st, dict):  # premier démarrage : Hermes de .env et l'interrupteur d'app.json sont repris
+        st = {"enabled": read_json(APP_FILE, {}).get("hermes", True), "providers": [], "default": None, "report": None}
+        if HERMES_URL:
+            st["providers"].append({"id": "hermes", "type": "hermes", "preset": "hermes", "name": "Hermes", "url": HERMES_URL, "key": HERMES_KEY})
+            st["default"] = st["report"] = {"provider": "hermes", "model": ""}
+        write_json(AI_FILE, st, 0o600)
+    return st
+
+
+def ai_provider(st, pid):
+    return next((p for p in st["providers"] if p["id"] == pid), None)
+
+
+def hermes_on(st=None):
+    """Assistant actif : au moins un fournisseur et non désactivé dans Réglages."""
+    st = st or ai_state()
+    return bool(st["providers"]) and st.get("enabled", True)
+
+
+def ai_public(p):
+    k = p.get("key") or ""
+    return {**{f: p.get(f) for f in ("id", "type", "preset", "name", "url")}, "fallback": p.get("fallback", True),
+            "key": ("••••" + k[-4:] if len(k) >= 12 else "••••") if k else ""}
+
+
+def r_assistant(_):
+    st = ai_state()
+    return {"enabled": st.get("enabled", True), "providers": [ai_public(p) for p in st["providers"]], "default": st.get("default"),
+            "report": st.get("report"), "presets": assistant.PRESETS, "exec": EXEC_ENABLED, "claude": assistant.anthropic is not None}
+
+
+def ai_choice(st, c):
+    """{provider, model} venu de l'app : None, ou un fournisseur existant et un nom de modèle raisonnable."""
+    if c is None:
+        return None
+    if not isinstance(c, dict) or not ai_provider(st, c.get("provider")) or not isinstance(c.get("model", ""), str) or len(c.get("model", "")) > 200:
+        raise ApiError(400, "Choix de l'assistant invalide")
+    return {"provider": c["provider"], "model": c.get("model", "").strip()}
+
+
+def r_assistant_settings(d):
+    with _ai_lock:
+        st = ai_state()
+        if "enabled" in d:
+            st["enabled"] = bool(d["enabled"])
+        for k in ("default", "report"):
+            if k in d:
+                st[k] = ai_choice(st, d[k])
+        write_json(AI_FILE, st, 0o600)
+    return r_assistant({})
+
+
+def r_app_settings(d):  # ancien interrupteur « hermes » (apps iOS pas encore mises à jour)
+    if "hermes" in d:
+        r_assistant_settings({"enabled": bool(d["hermes"])})
     return {"ok": True, "hermes": hermes_on()}
 
 
-def hermes(method, path, body=None, stream=False, timeout=30):
-    if not hermes_on():
-        raise ApiError(503, "Hermes est désactivé dans Réglages" if HERMES_URL else "Hermes n'est pas configuré (HERMES_URL)")
+def r_assistant_provider(d):
+    preset = assistant.PRESETS.get(str(d.get("preset", "")))
+    if not preset:
+        raise ApiError(400, "Type de fournisseur inconnu")
+    name = re.sub(r"\s+", " ", str(d.get("name") or preset["name"])).strip()[:40]
+    url = str(d.get("url") or preset["url"]).strip().rstrip("/")
+    key = str(d.get("key") or "").strip()
+    if not RE_URL.match(url) or len(url) > 300:
+        raise ApiError(400, "Adresse invalide (http:// ou https://)")
+    if len(key) > 500 or not re.fullmatch(r"[\x21-\x7e]*", key):
+        raise ApiError(400, "Clé invalide")
+    with _ai_lock:
+        st = ai_state()
+        old = ai_provider(st, d.get("id")) if d.get("id") else None
+        if d.get("id") and not old:
+            raise ApiError(404, "Fournisseur introuvable")
+        if old and not key:
+            # une clé ne part jamais vers une nouvelle adresse sans être retapée (session volée, faute de frappe)
+            if old.get("key") and url != old["url"]:
+                raise ApiError(400, "Adresse changée : retape la clé")
+            key = old.get("key", "")
+        p = {"id": old["id"] if old else secrets.token_hex(4), "type": preset["type"], "preset": d["preset"], "name": name or preset["name"],
+             "url": url, "key": key, "fallback": bool(d.get("fallback", True))}
+        st["providers"] = [p if x is old else x for x in st["providers"]] + ([] if old else [p])
+        if not st.get("default"):
+            st["default"] = {"provider": p["id"], "model": ""}
+        write_json(AI_FILE, st, 0o600)
+    _models.pop(p["id"], None)
+    return {**r_assistant({}), "id": p["id"]}
+
+
+def r_assistant_delete(d):
+    with _ai_lock:
+        st = ai_state()
+        st["providers"] = [p for p in st["providers"] if p["id"] != d.get("id")]
+        for k in ("default", "report"):
+            if st.get(k) and not ai_provider(st, st[k]["provider"]):
+                st[k] = {"provider": st["providers"][0]["id"], "model": ""} if st["providers"] and k == "default" else None
+        write_json(AI_FILE, st, 0o600)
+    _models.pop(d.get("id"), None)
+    return r_assistant({})
+
+
+_models = {}  # id du fournisseur -> (moment, liste) : 10 min
+
+
+def r_assistant_models(q):
+    p = ai_provider(ai_state(), q.get("id"))
+    if not p:
+        raise ApiError(404, "Fournisseur introuvable")
+    hit = _models.get(p["id"])
+    if hit and not q.get("fresh") and time.time() - hit[0] < 600:
+        return {"models": hit[1]}
+    try:
+        models = assistant.list_models(p)
+    except assistant.AiError as e:
+        raise ApiError(502, str(e))
+    _models[p["id"]] = (time.time(), models)
+    return {"models": models}
+
+
+def hermes(p, method, path, body=None, stream=False, timeout=30):
     data = json.dumps(body).encode() if body is not None else None
-    req = urllib.request.Request(f"{HERMES_URL}{path}", data=data, method=method)
-    req.add_header("Authorization", f"Bearer {HERMES_KEY}")
+    req = urllib.request.Request(f"{p['url']}{path}", data=data, method=method)
+    req.add_header("Authorization", f"Bearer {p.get('key', '')}")
     if data is not None:
         req.add_header("Content-Type", "application/json")
     if stream:
@@ -147,9 +261,9 @@ def hermes(method, path, body=None, stream=False, timeout=30):
     try:
         r = urllib.request.urlopen(req, timeout=900 if stream else timeout)
     except urllib.error.HTTPError as e:
-        raise ApiError(502, f"Hermes : {e.code} {e.read().decode(errors='replace')[:200]}")
+        raise ApiError(502, f"{p['name']} : {e.code} {e.read().decode(errors='replace')[:200]}")
     except (urllib.error.URLError, OSError) as e:
-        raise ApiError(502, f"Hermes injoignable : {getattr(e, 'reason', e)}")
+        raise ApiError(502, f"{p['name']} injoignable : {getattr(e, 'reason', e)}")
     if stream:
         return r
     with r:
@@ -258,6 +372,10 @@ Oui, redémarre-le
 Non, laisse tomber
 ```
 Mets les commandes shell dans un bloc ```bash : l'utilisateur pourra les copier ou les ouvrir dans l'onglet Commandes."""
+
+TOOLS_PROMPT = """
+
+Pour enquêter, tu peux lancer toi-même des commandes avec l'outil run_command : sur l'hôte Proxmox, dans un conteneur ou dans une VM. L'utilisateur valide chaque commande avant qu'elle parte : une commande à la fois, de préférence sans rien modifier, avec une raison courte et claire. La sortie peut être tronquée et les secrets y sont masqués. Pour démarrer, arrêter, redémarrer, faire un snapshot ou une sauvegarde, propose plutôt les blocs pvehub."""
 
 
 # ---------------------------------------------------------------- Auth
@@ -522,8 +640,9 @@ class Handler(BaseHTTPRequestHandler):
 
     # -- chat : la réponse est suivie par le serveur (l'app peut se fermer), l'app s'y abonne et peut s'y raccrocher
     def chat(self):
-        if not hermes_on():
-            raise ApiError(503, "Hermes est désactivé dans Réglages" if HERMES_URL else "Hermes n'est pas configuré (HERMES_URL)")
+        st = ai_state()
+        if not hermes_on(st):
+            raise ApiError(503, "L'assistant est désactivé dans Réglages" if st["providers"] else "Aucun assistant configuré (Réglages → Assistant)")
         d = self.body()
         msgs = []
         for m in (d.get("messages") or [])[-40:]:
@@ -535,23 +654,31 @@ class Handler(BaseHTTPRequestHandler):
             raise ApiError(400, "Le dernier message doit venir de toi")
         conv = str(d.get("conv") or "")
         conv = conv if RE_CHAT.match(conv) else None
+        dflt = st.get("default") or {}
+        p = ai_provider(st, d.get("provider")) or ai_provider(st, dflt.get("provider")) or st["providers"][0]
+        model = str(d.get("model") or (dflt.get("model") if p["id"] == dflt.get("provider") else "") or "").strip()[:200]
+        if p["type"] != "hermes" and not model:
+            raise ApiError(400, f"Choisis un modèle pour {p['name']}")
         try:
             summary = cluster_summary()
         except ApiError as e:
             summary = f"(état indisponible : {e.msg})"
         system = SYSTEM_PROMPT.format(now=local_now().strftime("%d/%m/%Y %H:%M"), summary=summary)
-        # API « runs » : seule à exposer les demandes d'autorisation de Hermes (approval.request)
-        run = hermes("POST", "/v1/runs", {"input": msgs[-1]["content"], "instructions": system,
-                                           "conversation_history": msgs[:-1]})
-        run_id = str(run.get("run_id", ""))
-        if not RE_RUN.match(run_id):
-            raise ApiError(502, "Hermes : réponse inattendue")
-        upstream = hermes("GET", f"/v1/runs/{run_id}/events", stream=True)
-        now = time.time()
-        for k in [k for k, r in list(_runs.items()) if r["done"] and now - r["at"] > 3600]:
-            del _runs[k]
-        _runs[run_id] = {"events": [], "done": False, "conv": conv, "listeners": 0, "at": now, "cond": threading.Condition()}
-        threading.Thread(target=pump_run, args=(run_id, upstream), daemon=True).start()
+        if p["type"] == "hermes":
+            # API « runs » : seule à exposer les demandes d'autorisation de Hermes (approval.request)
+            run = hermes(p, "POST", "/v1/runs", {"input": msgs[-1]["content"], "instructions": system,
+                                                 "conversation_history": msgs[:-1]})
+            run_id = str(run.get("run_id", ""))
+            if not RE_RUN.match(run_id):
+                raise ApiError(502, f"{p['name']} : réponse inattendue")
+            upstream = hermes(p, "GET", f"/v1/runs/{run_id}/events", stream=True)
+            new_run(run_id, conv, p)
+            threading.Thread(target=pump_run, args=(run_id, upstream), daemon=True).start()
+        else:
+            run_id = "pvh_" + secrets.token_hex(8)
+            new_run(run_id, conv, p, local=True)
+            system += TOOLS_PROMPT if EXEC_ENABLED else ""
+            threading.Thread(target=agent_run, args=(run_id, model, system, msgs), daemon=True).start()
         return self.send_json({"run_id": run_id})
 
     def chat_stream(self):
@@ -592,7 +719,17 @@ class Handler(BaseHTTPRequestHandler):
                 run["listeners"] -= 1
 
 
-_runs = {}  # run_id -> {events, done, conv, listeners, at, cond} : réponses de Hermes suivies par le serveur
+_runs = {}  # run_id -> {events, done, conv, listeners, at, cond, p, reply, local, asks} : réponses suivies par le serveur
+_session_ok = set()  # conversations où « Pour cette conversation » a été choisi (oublié au redémarrage)
+ASK_TIMEOUT = 900  # 15 min sans réponse : refusé
+
+
+def new_run(run_id, conv, p, local=False):
+    now = time.time()
+    for k in [k for k, r in list(_runs.items()) if r["done"] and now - r["at"] > 3600]:
+        del _runs[k]
+    _runs[run_id] = {"events": [], "done": False, "conv": conv, "listeners": 0, "at": now, "cond": threading.Condition(),
+                     "p": p, "local": local, "asks": {}, "reply": {"role": "assistant", "content": "", "tools": [], "approvals": [], "runId": run_id, "by": p["name"]}}
 
 
 def apply_event(reply, ev):
@@ -613,7 +750,7 @@ def apply_event(reply, ev):
             reply["content"] = ev["output"]
         return True
     elif e in ("run.failed", "run.interrupted"):
-        reply["content"] += ("\n\n" if reply["content"] else "") + "⚠️ " + str(ev.get("error") or "Hermes a échoué")
+        reply["content"] += ("\n\n" if reply["content"] else "") + "⚠️ " + str(ev.get("error") or "L'assistant a échoué")
         return True
     elif e == "run.cancelled":
         reply["content"] += ("\n\n" if reply["content"] else "") + "_(annulé)_"
@@ -621,20 +758,38 @@ def apply_event(reply, ev):
     return False
 
 
-def pump_run(run_id, upstream):
-    """Lit la réponse de Hermes jusqu'au bout, même si plus personne n'écoute ; à la fin, l'enregistre et notifie."""
-    run, reply = _runs[run_id], {"role": "assistant", "content": "", "tools": [], "approvals": [], "runId": run_id}
-    url = f"/#chat={run['conv']}" if run["conv"] else "/"
+def run_add(run_id, ev):
+    """Ajoute un événement (pour les appareils abonnés et la réponse enregistrée). Retourne True à la fin."""
+    run = _runs[run_id]
+    with run["cond"]:
+        run["events"].append(ev)
+        run["cond"].notify_all()
+        alone = run["listeners"] == 0
+    end = apply_event(run["reply"], ev)
+    if ev.get("event") == "approval.request" and alone:
+        url = f"/#chat={run['conv']}" if run["conv"] else "/"
+        send_push(f"🛡️ {run['p']['name']} attend ton autorisation", str(ev.get("command") or ev.get("description") or "")[:140], url, f"chat-{run_id}")
+    return end
 
-    def add(ev):
-        with run["cond"]:
-            run["events"].append(ev)
-            run["cond"].notify_all()
-            alone = run["listeners"] == 0
-        end = apply_event(reply, ev)
-        if ev.get("event") == "approval.request" and alone:
-            send_push("🛡️ Hermes attend ton autorisation", str(ev.get("command") or ev.get("description") or "")[:140], url, f"chat-{run_id}")
-        return end
+
+def run_finish(run_id):
+    """Fin de la réponse : enregistrée dans la conversation ; notification si personne ne regarde."""
+    run = _runs[run_id]
+    with run["cond"]:
+        run["done"], run["at"] = True, time.time()
+        run["cond"].notify_all()
+        alone = run["listeners"] == 0
+    if run["conv"]:
+        store_reply(run["conv"], run["reply"])
+    if alone:
+        url = f"/#chat={run['conv']}" if run["conv"] else "/"
+        first = re.sub(r"```[\s\S]*?```|[*_#`>]", "", run["reply"]["content"]).strip().split("\n")[0][:140]
+        send_push(f"💬 {run['p']['name']} a répondu", first or "Réponse prête", url, f"chat-{run_id}")
+
+
+def pump_run(run_id, upstream):
+    """Lit la réponse de Hermes jusqu'au bout, même si plus personne n'écoute."""
+    run = _runs[run_id]
     try:
         with upstream:
             data = []
@@ -648,23 +803,54 @@ def pump_run(run_id, upstream):
                     except ValueError:
                         ev = None
                     data = []
-                    if isinstance(ev, dict) and add(ev):
+                    if isinstance(ev, dict) and run_add(run_id, ev):
                         break
             else:
                 if not any(e.get("event", "").startswith("run.") for e in run["events"]):
-                    add({"event": "run.interrupted", "error": "Hermes a coupé la connexion"})
+                    run_add(run_id, {"event": "run.interrupted", "error": f"{run['p']['name']} a coupé la connexion"})
     except Exception as e:  # noqa: BLE001 — réseau coupé, Hermes redémarré… : la réponse est close proprement
-        add({"event": "run.interrupted", "error": f"Connexion à Hermes perdue ({type(e).__name__})"})
+        run_add(run_id, {"event": "run.interrupted", "error": f"Connexion à {run['p']['name']} perdue ({type(e).__name__})"})
     finally:
-        with run["cond"]:
-            run["done"], run["at"] = True, time.time()
-            run["cond"].notify_all()
-            alone = run["listeners"] == 0
-        if run["conv"]:
-            store_reply(run["conv"], reply)
-        if alone:
-            first = re.sub(r"```[\s\S]*?```|[*_#`>]", "", reply["content"]).strip().split("\n")[0][:140]
-            send_push("💬 Hermes a répondu", first or "Réponse prête", url, f"chat-{run_id}")
+        run_finish(run_id)
+
+
+def where(a):
+    return "hôte" if a["target"] == "host" else f"{'CT' if a['target'] == 'lxc' else 'VM'} {a['vmid']}"
+
+
+def agent_run(run_id, model, system, msgs):
+    """Réponse d'un fournisseur direct (Claude, format OpenAI) : enquête, chaque commande validée dans l'app."""
+    run = _runs[run_id]
+    p, key = run["p"], run["conv"] or run_id
+
+    def ask(a):
+        if key in _session_ok:
+            return "session"
+        rid = secrets.token_hex(6)
+        wait = run["asks"][rid] = {"ev": threading.Event(), "choice": "deny"}
+        run_add(run_id, {"event": "approval.request", "command": a["command"], "description": f"{where(a)} — {str(a.get('reason') or '')[:300]}",
+                         "choices": ["once", "session", "deny"], "request_id": rid})
+        wait["ev"].wait(ASK_TIMEOUT)
+        run["asks"].pop(rid, None)
+        run_add(run_id, {"event": "approval.responded", "choice": wait["choice"]})
+        if wait["choice"] == "session":
+            _session_ok.add(key)
+        return wait["choice"]
+
+    def run_cmd(a):
+        code, out = exec_command("host" if a["target"] == "host" else a["target"], a.get("vmid"), a["command"])
+        run_add(run_id, {"event": "tool.started", "tool": f"{where(a)} · {a['command'][:80]} → {code}"})
+        log_event("exec", f"Commande de {p['name']}", f"{where(a)} : {a['command']}", f"/#chat={run['conv']}" if run["conv"] else "/#chat")
+        return code, out
+    try:
+        assistant.run_agent(p, model, system, msgs, lambda ev: run_add(run_id, ev), ask, run_cmd, tools=EXEC_ENABLED)
+    except assistant.AiError as e:
+        run_add(run_id, {"event": "run.failed", "error": str(e)})
+    except Exception as e:  # noqa: BLE001 — la réponse est close proprement quoi qu'il arrive
+        print("Assistant :", repr(e), file=sys.stderr)
+        run_add(run_id, {"event": "run.failed", "error": f"Erreur interne ({type(e).__name__})"})
+    finally:
+        run_finish(run_id)
 
 
 def store_reply(conv, reply):
@@ -689,7 +875,7 @@ def r_overview(_):
     nodes = pve("GET", "/nodes") or []
     guests = pve("GET", "/cluster/resources", {"type": "vm"}) or []
     storage = pve("GET", "/cluster/resources", {"type": "storage"}) or []
-    return {"nodes": nodes, "guests": guests, "storage": storage, "hermes": hermes_on(), "hermes_configured": bool(HERMES_URL),
+    return {"nodes": nodes, "guests": guests, "storage": storage, "hermes": hermes_on(), "hermes_configured": bool(ai_state()["providers"]),
             "exec": EXEC_ENABLED}
 
 
@@ -700,11 +886,17 @@ def r_exec(d):
     if not command or len(command) > 4000:
         raise ApiError(400, "Commande vide ou trop longue")
     t0 = time.time()
-    if d.get("type") in (None, "", "host"):
+    typ, vmid = ("host", None) if d.get("type") in (None, "", "host") else guest_args(d)[1:]
+    code, out = exec_command(typ, vmid, command)
+    return {"code": code, "output": out, "ms": int((time.time() - t0) * 1000)}
+
+
+def exec_command(typ, vmid, command):
+    """Commande sur l'hôte, dans un conteneur ou une VM (agent QEMU) : (code, sortie). typ et vmid déjà vérifiés."""
+    if typ == "host":
         code, out = run_ssh(f"bash -lc {shlex.quote(command)}")
     else:
         # shortcut: SSH vers l'hôte de PVE_URL uniquement, les machines d'un autre nœud échouent ; passer par le nœud de la machine si cluster
-        _node, typ, vmid = guest_args(d)
         if typ == "lxc":
             code, out = run_ssh(f"pct exec {vmid} -- sh -c {shlex.quote(command)}")
         else:
@@ -716,17 +908,29 @@ def r_exec(d):
             except ValueError:
                 if "agent" in out.lower():
                     out += "\n(Agent QEMU absent ou arrêté dans la VM : installe qemu-guest-agent.)"
-    return {"code": code, "output": out, "ms": int((time.time() - t0) * 1000)}
+    return code, out
 
 
 def r_approval(d):
     run_id, choice = str(d.get("run_id", "")), d.get("choice")
     if not RE_RUN.match(run_id) or choice not in APPROVAL_CHOICES:
         raise ApiError(400, "Demande invalide")
+    run = _runs.get(run_id)
+    if run and run["local"]:  # enquête d'un fournisseur direct : la commande attend ici
+        wait = run["asks"].get(str(d.get("request_id", "")))
+        if not wait or choice == "always":
+            raise ApiError(404, "Demande expirée ou déjà traitée")
+        wait["choice"] = choice
+        wait["ev"].set()
+        return {"ok": True}
+    st = ai_state()
+    p = run["p"] if run else next((x for x in st["providers"] if x["type"] == "hermes"), None)
+    if not p:
+        raise ApiError(404, "Réponse introuvable (PVE Hub a peut-être redémarré)")
     body = {"choice": choice}
     if isinstance(d.get("request_id"), str) and RE_RUN.match(d["request_id"]):
         body["request_id"] = d["request_id"]
-    return hermes("POST", f"/v1/runs/{run_id}/approval", body)
+    return hermes(p, "POST", f"/v1/runs/{run_id}/approval", body)
 
 
 # Autorisation « lxc-approve » de ton propre wrapper sur l'hôte : Hermes demande d'écrire
@@ -1146,10 +1350,10 @@ def read_json(path, default):
         return default
 
 
-def write_json(path, obj):
+def write_json(path, obj, mode=0o666):
     os.makedirs(DATA_DIR, exist_ok=True)
     tmp = f"{path}.{threading.get_ident()}.tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
+    with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode), "w", encoding="utf-8") as f:
         json.dump(obj, f, ensure_ascii=False, indent=1)
     os.replace(tmp, path)
 
@@ -1201,8 +1405,10 @@ def r_chat_save(d):
         # une réponse terminée par le serveur ne redevient jamais « en cours » à cause d'un appareil en retard
         done = {m["runId"]: m for m in old.get("messages", []) if m.get("runId") and not m.get("typing")}
         msgs = [done.get(m.get("runId"), m) if m.get("typing") else m for m in msgs]
+        ai = d.get("ai") if isinstance(d.get("ai"), dict) else old.get("ai")  # fournisseur et modèle choisis pour cette conversation
+        ai = {"provider": str(ai.get("provider", ""))[:16], "model": str(ai.get("model", ""))[:200]} if ai else None
         chats[cid] = {"id": cid, "title": title or old.get("title") or "Conversation", "created": old.get("created", int(time.time())),
-                      "updated": int(time.time()), "report": d.get("report") or old.get("report"), "messages": msgs}
+                      "updated": int(time.time()), "report": d.get("report") or old.get("report"), "ai": ai, "messages": msgs}
         # 100 conversations au plus : les plus anciennes partent
         write_json(CHATS_FILE, dict(sorted(chats.items(), key=lambda kv: kv[1]["updated"])[-100:]))
     return {"ok": True}
@@ -2267,7 +2473,7 @@ def r_store_job(q):
 
 
 # ---------------------------------------------------------------- rapport du matin
-REPORT_PROMPT = """Tu es Hermes, l'assistant du serveur Proxmox de l'utilisateur. Rédige son rapport du matin en français,
+REPORT_PROMPT = """Tu es l'assistant du serveur Proxmox de l'utilisateur. Rédige son rapport du matin en français,
 à partir de l'état ci-dessous. Format strict :
 - 1re ligne : une seule phrase de moins de 110 caractères qui résume l'essentiel (elle sert de notification ;
   « Tout va bien » si rien ne mérite son attention). Pas de titre, pas de markdown sur cette ligne.
@@ -2329,14 +2535,16 @@ def generate_report(push=True):
     """Rédige le rapport (Hermes, sinon version factuelle), l'enregistre et l'envoie en notification."""
     facts, issues = report_facts()
     text, by = None, "hermes"
-    if hermes_on():
+    st = ai_state()
+    pick = st.get("report") or {}
+    p = ai_provider(st, pick.get("provider"))
+    if hermes_on(st) and p and (pick.get("model") or p["type"] == "hermes"):
         try:
-            r = hermes("POST", "/v1/chat/completions", {"model": "hermes-agent", "messages": [
-                {"role": "system", "content": REPORT_PROMPT + "\n\nÉtat du serveur :\n" + facts},
-                {"role": "user", "content": f"Rapport du matin du {local_now().strftime('%d/%m/%Y')}"}]}, timeout=300)
-            text = (r["choices"][0]["message"]["content"] or "").strip() or None
-        except (ApiError, KeyError, IndexError, TypeError) as e:
-            print("Rapport : Hermes indisponible,", getattr(e, "msg", e), file=sys.stderr)
+            text = assistant.complete(p, pick.get("model", ""), REPORT_PROMPT + "\n\nÉtat du serveur :\n" + facts,
+                                      f"Rapport du matin du {local_now().strftime('%d/%m/%Y')}").strip() or None
+            by = p["name"]
+        except assistant.AiError as e:
+            print("Rapport : assistant indisponible,", e, file=sys.stderr)
     if not text:  # repli sans IA : les faits bruts
         by = "local"
         head = "Tout va bien ✓" if not issues else f"{len(issues)} point{'s' if len(issues) > 1 else ''} à vérifier : " + ", ".join(issues)
@@ -3027,6 +3235,11 @@ ROUTES = {
     ("POST", "/api/chat"): Handler.chat,
     ("GET", "/api/chat/stream"): Handler.chat_stream,
     ("POST", "/api/chat/approval"): r_approval,
+    ("GET", "/api/assistant"): r_assistant,
+    ("POST", "/api/assistant/settings"): r_assistant_settings,
+    ("POST", "/api/assistant/provider"): r_assistant_provider,
+    ("POST", "/api/assistant/provider/delete"): r_assistant_delete,
+    ("GET", "/api/assistant/models"): r_assistant_models,
     ("POST", "/api/lxc/approve"): r_lxc_approve,
     ("POST", "/api/exec"): r_exec,
     ("GET", "/api/maint/backups"): r_maint_backups,
@@ -3060,7 +3273,7 @@ if __name__ == "__main__":
     threading.Thread(target=monitor_loop, daemon=True).start()
     srv = ThreadingHTTPServer((HOST, PORT), Handler)
     srv.daemon_threads = True
-    print(f"PVE Hub sur http://{HOST}:{PORT} → {PVE_URL}" + (f" | Hermes {HERMES_URL}" if HERMES_URL else ""))
+    print(f"PVE Hub sur http://{HOST}:{PORT} → {PVE_URL}" + (f" | assistant : {', '.join(p['name'] for p in ai_state()['providers'])}" if ai_state()["providers"] else ""))
     try:
         srv.serve_forever()
     except KeyboardInterrupt:

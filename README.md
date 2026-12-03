@@ -1,6 +1,6 @@
 # PVE Hub
 
-Petite app web pour piloter ton Proxmox depuis le téléphone, avec l'agent IA Hermes intégré.
+Petite app web pour piloter ton Proxmox depuis le téléphone, avec un assistant IA intégré (Hermes, Claude, DeepSeek, Mistral…).
 
 <p align="center">
   <img src="docs/screenshots/1_serveur.png" width="200" alt="Serveur">
@@ -31,8 +31,10 @@ Petite app web pour piloter ton Proxmox depuis le téléphone, avec l'agent IA H
 - **Notifications** : machine arrêtée toute seule, app qui ne répond plus, disque plein, en panne ou trop chaud,
   sauvegarde en échec ou en retard, mises à jour disponibles, rapport du matin
 - **Journal** : l'historique des alertes, des connexions et des actions
-- **Hermes** (facultatif) : un assistant IA qui connaît l'état du serveur, propose des actions que tu valides d'un tap,
-  garde l'historique des conversations et enquête sur une alerte d'un appui (« Demander à Hermes »)
+- **Assistant IA** (facultatif) : Hermes, Claude, DeepSeek, Mistral, Qwen, OpenAI, Gemini, OpenRouter ou Ollama, au
+  choix pour chaque conversation. Il connaît l'état du serveur, enquête en lançant des commandes (chacune après ton
+  accord), propose des actions que tu valides d'un tap, garde l'historique et se lance d'un appui sur une alerte
+  (« Demander à l'assistant »)
 - **Sécurité** : appareils connectés et déconnexion à distance, mot de passe modifiable, alerte en cas de mot de passe
   incorrect
 - **Confort** : mise à jour de l'app en un tap, thèmes clair et sombre, couleurs au choix, version ordinateur
@@ -45,7 +47,7 @@ l'écran, lui, ne se rafraîchit que lorsque l'app est ouverte.
 
 1. [Installation](#1-installation)
 2. [Retrouver l'ID et l'IP du conteneur](#2-retrouver-lid-et-lip-du-conteneur)
-3. [Brancher Hermes](#3-brancher-hermes)
+3. [Brancher un assistant IA](#3-brancher-un-assistant-ia)
 4. [Mettre à jour](#4-mettre-à-jour)
 5. [Accès depuis l'extérieur (Tailscale)](#5-accès-depuis-lextérieur-tailscale)
 6. [Notifications et Journal](#6-notifications-et-journal)
@@ -69,7 +71,7 @@ mention contraire. Remplace `<ID>` par l'ID du conteneur PVE Hub.
 2. Réponds aux questions (Entrée = valeur proposée) :
    - **ID du conteneur** : le premier libre est proposé ;
    - **Stockage du disque** et **pont réseau** : les valeurs proposées conviennent presque toujours ;
-   - **URL et clé de Hermes** : laisse vide si tu n'utilises pas Hermes (voir [section 3](#3-brancher-hermes)) ;
+   - **URL et clé de Hermes** : laisse vide si tu n'utilises pas Hermes (voir [section 3](#3-brancher-un-assistant-ia) ; les autres IA s'ajoutent ensuite dans l'app) ;
    - **Mot de passe de l'app** : un mot de passe aléatoire est proposé, note-le ;
    - **Section Commandes** : « o » pour pouvoir lancer des commandes, gérer les tâches planifiées, les mises à jour
      et mettre à jour l'app depuis le téléphone (voir [Sécurité](#13-sécurité)).
@@ -90,12 +92,39 @@ pct exec <ID> -- ip -4 addr show eth0       # l'IP est après « inet »
 
 Conseil : réserve cette IP dans ta box (bail DHCP fixe) pour que l'adresse de l'app ne change jamais.
 
-## 3. Brancher Hermes
+## 3. Brancher un assistant IA
 
-Hermes est facultatif : sans lui (adresse laissée vide à l'installation), son onglet et ses boutons n'apparaissent
-pas. S'il est branché, tu peux aussi le couper dans **Réglages → Assistant**, pour tous tes appareils ; le rapport
-du matin devient alors factuel et tes conversations sont gardées. Pour utiliser une autre IA (Claude, Mistral, un
-modèle local…), choisis-la comme modèle dans la configuration de Hermes : PVE Hub n'a rien à changer.
+L'assistant est facultatif : sans fournisseur, son onglet et ses boutons n'apparaissent pas. Tout se règle dans
+**Réglages → Assistant** (web et app iPhone) :
+
+- **Ajouter un fournisseur** : choisis le type (Claude, OpenAI, Gemini, DeepSeek, Mistral, Qwen, OpenRouter, Ollama,
+  Hermes, ou « Autre » pour toute API compatible OpenAI), colle ta clé, puis OK. PVE Hub teste aussitôt (« ✅ Ça
+  répond (42 modèles) » ou l'erreur exacte). La clé reste sur le serveur (`data/assistant.json`, lisible par PVE Hub
+  seul) : l'app n'en montre que la fin. Changer l'adresse d'un fournisseur oblige à retaper sa clé.
+- **Nouvelles conversations** et **Rapport du matin** : le fournisseur et le modèle utilisés par défaut. En haut du
+  chat, le bouton « Claude · claude-opus-5-5 ▾ » change le choix de la conversation en cours (liste des modèles du
+  fournisseur, recherche, ou nom saisi à la main).
+- L'interrupteur **Assistant** le coupe pour tous tes appareils ; le rapport du matin devient alors factuel et tes
+  conversations sont gardées.
+
+Claude passe par la bibliothèque officielle `anthropic`, installée dans `/opt/pvehub/lib` par l'installation et par
+chaque mise à jour (le conteneur doit pouvoir joindre PyPI). Si elle manque, seul Claude est indisponible. Le
+« Secours si refus » de sa fiche relance une demande refusée par les filtres de sécurité d'Anthropic sur un autre
+modèle Claude.
+
+**L'assistant enquête seul, avec ton accord.** Quand la section Commandes est activée, il peut lancer une commande sur
+l'hôte, dans un conteneur ou dans une VM. Chaque commande s'affiche avant de partir, avec l'endroit et sa raison :
+**Autoriser**, **Pour cette conversation** (ses commandes suivantes partent sans te demander jusqu'à la fin du chat ;
+oublié si PVE Hub redémarre) ou **Refuser**. Sans réponse en 15 minutes, c'est refusé. Limites : 60 s par commande,
+25 commandes par message, les 8 000 derniers caractères de la sortie. Les secrets courants (`PASSWORD=`, `TOKEN=`,
+`…KEY=`, clés privées) sont masqués avant l'envoi, au mieux. Chaque commande lancée est notée dans le Journal. Avec un
+fournisseur en ligne, la sortie des commandes que tu autorises part chez lui ; avec Ollama, rien ne sort de chez toi.
+
+### Hermes
+
+Hermes garde son fonctionnement : il lance ses commandes lui-même, sur sa machine, et te demande l'autorisation pour
+les sensibles. Une adresse donnée à l'installation (`HERMES_URL` et `HERMES_KEY` dans `.env`) est reprise une fois
+comme fournisseur « Hermes » ; ensuite, tout se gère dans l'app.
 
 1. Sur la machine où tourne Hermes, dans `~/.hermes/.env` :
    ```bash
@@ -103,34 +132,28 @@ modèle local…), choisis-la comme modèle dans la configuration de Hermes : PV
    API_SERVER_HOST=0.0.0.0
    API_SERVER_KEY=une-cle-longue-et-secrete    # par exemple : openssl rand -hex 24
    ```
-2. Redémarre `hermes gateway`.
-3. Donne l'adresse (`http://IP-de-hermes:8642`) et la clé au script d'installation, ou plus tard dans la
-   configuration de PVE Hub (voir [section 10](#10-modifier-la-configuration)).
+2. Redémarre `hermes gateway`. Pour qu'il revienne tout seul après une coupure de courant, lance-le comme service et
+   active le démarrage automatique du conteneur ou de la VM (Proxmox → Options → Démarrer au boot).
+3. Dans Réglages → Assistant → Ajouter un fournisseur → Hermes : l'adresse (`http://IP-de-hermes:8642`) et la clé.
 
-La clé doit être **identique des deux côtés**, sinon le chat affiche « Hermes : 401 ». Pour la changer :
+La clé doit être **identique des deux côtés**, sinon le chat affiche « Hermes : 401 » : retape-la dans sa fiche.
 
-```bash
-# 1. côté Hermes : nouvelle valeur de API_SERVER_KEY dans ~/.hermes/.env, puis redémarre hermes gateway
-# 2. côté PVE Hub :
-pct exec <ID> -- sed -i 's|^HERMES_KEY=.*|HERMES_KEY=la-nouvelle-cle|' /opt/pvehub/.env
-pct exec <ID> -- rc-service pvehub restart
-```
+Aucun assistant ne touche Proxmox directement pour démarrer, arrêter, faire un snapshot ou une sauvegarde : il
+propose un bloc d'action, l'app te demande confirmation, puis l'exécute avec son propre jeton. Le bouclier de
+l'onglet Assistant permet d'autoriser d'avance les actions sans risque (démarrer, éteindre, redémarrer, snapshot,
+sauvegarde). « Toujours » sur une demande de Hermes est retenu par Hermes lui-même : pour l'annuler, modifie sa
+configuration.
 
-Hermes ne touche jamais Proxmox directement : il propose un bloc d'action, l'app te demande confirmation, puis
-l'exécute avec son propre jeton. Le bouclier de l'onglet Hermes permet de l'autoriser d'avance pour les actions
-sans risque (démarrer, éteindre, redémarrer, snapshot, sauvegarde). « Toujours » sur une demande d'autorisation est
-retenu par Hermes lui-même : pour l'annuler, modifie sa configuration.
-
-**Conversations** : dans l'onglet Hermes, l'icône en haut à gauche ouvre l'historique (recherche, reprendre une
+**Conversations** : dans l'onglet Assistant, l'icône en haut à gauche ouvre l'historique (recherche, reprendre une
 conversation, **Modifier** pour en supprimer) ; l'icône crayon en haut à droite démarre une nouvelle conversation.
-Chaque rapport du matin a sa propre conversation (☀️). **Demander à Hermes** (sur la fiche d'une machine, et sur les alertes ou
+Chaque rapport du matin a sa propre conversation (☀️). **Demander à l'assistant** (sur la fiche d'une machine, et sur les alertes ou
 échecs du Journal) ouvre une nouvelle conversation avec la question prête et l'état de la machine ou le détail de
 l'événement joints : relis, modifie si besoin, puis envoie. Les conversations sont gardées sur le serveur
 (`data/chats.json`, les 100 plus récentes) : tu les retrouves sur tous tes appareils.
 
-**Réponses en arrière-plan** : c'est le serveur PVE Hub qui suit la réponse de Hermes. Tu peux fermer l'app ou
+**Réponses en arrière-plan** : c'est le serveur PVE Hub qui suit la réponse de l'assistant. Tu peux fermer l'app ou
 changer de conversation pendant qu'il travaille : la réponse est enregistrée quand il a fini, et tu reçois une
-notification (« Hermes a répondu », ou « Hermes attend ton autorisation » s'il lui faut ton accord). En rouvrant
+notification (« Claude a répondu », ou « Claude attend ton autorisation » s'il lui faut ton accord). En rouvrant
 l'app, la réponse reprend en direct là où elle en est. Si PVE Hub redémarre pendant une réponse, celle-ci est perdue :
 repose la question.
 
@@ -240,10 +263,10 @@ Les notifications ont besoin de l'adresse HTTPS (Tailscale, ci-dessus). Sur iPho
    - **Téléchargements** : un film ou une série qui commence, puis qui se termine dans qBittorrent (vérifié chaque
      minute). Touche **qBittorrent** pour donner l'adresse de son interface web (Outils → Options → Interface web) et,
      s'il en demande, ses identifiants. Le mot de passe reste sur le serveur PVE Hub, il n'est jamais renvoyé à l'app ;
-   - **Rapport du matin** : chaque jour à l'heure choisie (heure de ton téléphone), Hermes lit l'état du serveur
+   - **Rapport du matin** : chaque jour à l'heure choisie (heure de ton téléphone), l'assistant lit l'état du serveur
      (machines, sauvegardes de la nuit, disques, mises à jour, alertes des dernières 24 h) et t'envoie l'essentiel
      en une phrase. Toucher la notification ouvre le rapport complet dans la conversation : tu peux lui répondre
-     directement (« que dois-je faire pour… »). Sans Hermes, ou s'il ne répond pas, tu reçois un rapport factuel.
+     directement (« que dois-je faire pour… »). Sans assistant, ou s'il ne répond pas, tu reçois un rapport factuel.
      **Recevoir le rapport maintenant** permet d'essayer tout de suite.
 
 Le serveur vérifie tout cela chaque minute, même quand l'app est fermée. Toucher une notification ouvre directement
@@ -336,7 +359,7 @@ de Proxmox** (pas depuis l'onglet Commandes, qui serait coupé en route) :
 bash <(curl -fsSL https://raw.githubusercontent.com/LBouzac/pvehub/main/pvehub-install.sh) migrate <ID>
 ```
 
-1. Le script copie la configuration (mot de passe, clé Hermes, clé SSH, réglages des Apps).
+1. Le script copie la configuration (mot de passe, assistants et leurs clés, clé SSH, réglages des Apps).
 2. Il crée un nouveau conteneur Alpine avec la **même adresse MAC** : ta box lui redonne normalement la même IP,
    et ton raccourci sur le téléphone continue de marcher.
 3. Il arrête l'ancien conteneur, installe l'app dans le nouveau et vérifie qu'elle répond.
@@ -360,7 +383,7 @@ exit
 | Réglage | Rôle |
 |---|---|
 | `APP_PASSWORD` | Mot de passe de l'app, tant qu'il n'a pas été changé dans Réglages → Sécurité |
-| `HERMES_URL` / `HERMES_KEY` | Adresse et clé de l'API Hermes (vide = sans Hermes) |
+| `HERMES_URL` / `HERMES_KEY` | Adresse et clé de Hermes, reprises une fois dans Réglages → Assistant (ensuite, modifie-les dans l'app) |
 | `PVE_URL` / `PVE_TOKEN` | Adresse de l'API Proxmox et jeton (créés par l'installeur) |
 | `PVE_VERIFY_SSL` | `true` si ton Proxmox a un certificat valide |
 | `PORT` | Port de l'app (8080 par défaut) |
@@ -382,8 +405,10 @@ Anciens conteneurs Debian : `journalctl -u pvehub -n 50` et `systemctl restart p
 | Symptôme | Solution |
 |---|---|
 | L'app ne s'ouvre plus | Le conteneur est-il allumé (`pct list`) ? Regarde le journal. L'IP a-t-elle changé ([section 2](#2-retrouver-lid-et-lip-du-conteneur)) ? |
-| « Hermes : 401 » dans le chat | La clé diffère entre Hermes et PVE Hub ([section 3](#3-brancher-hermes)) |
-| « Hermes injoignable » | `API_SERVER_HOST=0.0.0.0` dans `~/.hermes/.env` et `hermes gateway` relancé |
+| « Hermes : 401 » dans le chat | La clé diffère entre Hermes et PVE Hub : retape-la dans sa fiche ([section 3](#hermes)) |
+| « Hermes injoignable » (par exemple après une coupure de courant) | Sa machine est-elle allumée (`pct list`) et `hermes gateway` lancé ? `API_SERVER_HOST=0.0.0.0` dans `~/.hermes/.env`. En attendant, choisis un autre assistant en haut du chat |
+| « Claude : clé refusée (401) » ou une autre erreur d'un fournisseur | Réglages → Assistant → le fournisseur → Tester : le message exact s'affiche. Retape la clé si besoin |
+| « Claude indisponible : la bibliothèque anthropic n'est pas installée » | Relance la mise à jour (`update <ID>`) : le conteneur doit pouvoir joindre PyPI |
 | « Load failed » ou « Connexion coupée » pendant une commande | La commande a redémarré l'app (mise à jour) : recharge la page |
 | La mise à jour installe l'ancienne version | Cache GitHub de 5 min : attends, ou utilise l'identifiant du commit au lieu de `main` |
 | « Erreur interne (…) » | Le message indique la cause ; envoie-le avec la fin du journal dans une issue GitHub |
@@ -398,7 +423,7 @@ Anciens conteneurs Debian : `journalctl -u pvehub -n 50` et `systemctl restart p
 | La notification de test n'arrive pas | Le conteneur doit pouvoir joindre Internet (`web.push.apple.com` sur iPhone). Regarde le journal (« Notification refusée… »). Vérifie aussi Réglages de l'iPhone → Notifications → PVE Hub |
 | Le rapport du matin ou un horaire se déclenche à la mauvaise heure | Change l'heure du rapport (ou enregistre à nouveau un horaire) depuis le téléphone : il transmet son fuseau horaire. Mets aussi PVE Hub à jour (paquet `tzdata`) |
 | Maintenance → Disques : un disque « Inconnu » | Son boîtier (USB) ou son contrôleur RAID ne transmet pas l'état SMART à Proxmox : rien à faire côté PVE Hub |
-| Le rapport est « factuel » au lieu d'être rédigé par Hermes | Hermes n'a pas répondu à temps : regarde le journal (« Rapport : Hermes indisponible… ») et la section 3 |
+| Le rapport est « factuel » au lieu d'être rédigé | L'assistant n'a pas répondu ou aucun modèle n'est choisi pour le rapport : regarde le journal (« Rapport : assistant indisponible… ») et Réglages → Assistant |
 | Plus de notifications après avoir supprimé l'icône | Normal : l'abonnement est lié à l'icône. Rajoute l'app à l'écran d'accueil et réactive |
 | Store : « Permission check failed … SDN.Use » ou « … Datastore.AllocateTemplate » | Mets PVE Hub à jour : la mise à jour donne à `pvehub@pve` le droit réseau (rôle PVESDNUser) et le droit de télécharger des modèles (rôle dédié PVEHubTemplates, sur les stockages uniquement) |
 | Store : « Catalogue injoignable » | Le conteneur doit pouvoir joindre `codeload.github.com`. Réessaie avec Actualiser |
@@ -438,6 +463,8 @@ tailscale serve --https=8443 off                             # si tu avais publi
 - Fait pour le réseau local. Depuis l'extérieur, passe par Tailscale ou un autre VPN, jamais par un port ouvert sur
   ta box.
 - L'API de Hermes donne accès à son terminal : garde sa clé secrète et ne l'expose pas sur Internet.
+- Les clés des assistants restent sur le serveur (`data/assistant.json`, droits 600) et ne sont jamais renvoyées à
+  l'app. Chaque commande d'un assistant attend ton accord et est notée dans le Journal.
 
 ## Développement
 

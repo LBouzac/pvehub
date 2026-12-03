@@ -21,6 +21,9 @@ unpack() {
   base64 -d > "$WORK/server.py"                    <<'B64'
 @@SERVER@@
 B64
+  base64 -d > "$WORK/assistant.py"                 <<'B64'
+@@ASSISTANT@@
+B64
   base64 -d > "$WORK/static/index.html"            <<'B64'
 @@INDEX@@
 B64
@@ -41,9 +44,17 @@ B64
 B64
 }
 
+# Claude : SDK officiel (version fixée) dans /opt/pvehub/lib ; s'il ne s'installe pas, seul Claude est indisponible
+setup_ai_lib() {  # $1 = CTID
+  ctsh "$1" "{ if command -v apk >/dev/null; then apk add -q --no-cache py3-pip; else DEBIAN_FRONTEND=noninteractive apt-get install -y -qq python3-pip >/dev/null; fi; } &&
+    PIP_BREAK_SYSTEM_PACKAGES=1 python3 -m pip install -q --disable-pip-version-check --root-user-action=ignore --upgrade --target /opt/pvehub/lib anthropic==2.16.0" \
+    || echo "⚠️  Bibliothèque de Claude non installée : Claude indisponible, le reste fonctionne (relance la mise à jour plus tard)."
+}
+
 push_app() {  # $1 = CTID
   ctsh "$1" "mkdir -p /opt/pvehub/static /opt/pvehub/data"
   pct push "$1" "$WORK/server.py" /opt/pvehub/server.py
+  pct push "$1" "$WORK/assistant.py" /opt/pvehub/assistant.py
   # VERSION et CTID servent au bouton « Mettre à jour » de l'app
   echo "@@VERSION@@" > "$WORK/VERSION"; echo "$1" > "$WORK/CTID"
   pct push "$1" "$WORK/VERSION" /opt/pvehub/VERSION; pct push "$1" "$WORK/CTID" /opt/pvehub/CTID
@@ -122,6 +133,7 @@ provision() {
   say "Installation de Python (seule dépendance)"
   ctsh "$id" "apk add -q --no-cache python3 py3-cryptography tzdata curl && adduser -S -D -H -h /opt/pvehub/ssh -s /sbin/nologin pvehub"
   push_app "$id"
+  setup_ai_lib "$id"
   cat > "$WORK/initd" <<'EOF'
 #!/sbin/openrc-run
 name="PVE Hub"
@@ -196,6 +208,7 @@ update)
   # notifications (chiffrement, curl pour APNs) et fuseaux horaires (rapport du matin) ; déjà là = rien à faire
   ctsh "$CTID" "if command -v apk >/dev/null; then apk add -q --no-cache py3-cryptography tzdata curl;
     else DEBIAN_FRONTEND=noninteractive apt-get install -y -qq python3-cryptography tzdata curl >/dev/null; fi" || echo "⚠️  Modules optionnels non installés (le reste fonctionne)."
+  setup_ai_lib "$CTID"
   setup_exec "$CTID" || true
   grant_store || echo "⚠️  Droits du Store non accordés (le reste fonctionne)."
   ctsh "$CTID" "chown -R pvehub /opt/pvehub"
@@ -212,7 +225,7 @@ migrate)
   mkdir -p "$WORK/ssh"
   for f in id_ed25519 id_ed25519.pub known_hosts; do pct pull "$OLD" "/opt/pvehub/ssh/$f" "$WORK/ssh/$f" 2>/dev/null || true; done
   mkdir -p "$WORK/data"
-  for f in apps.json push.json vapid.pem alerts.json reports.json; do pct pull "$OLD" "/opt/pvehub/data/$f" "$WORK/data/$f" 2>/dev/null || true; done
+  for f in apps.json push.json vapid.pem alerts.json reports.json assistant.json; do pct pull "$OLD" "/opt/pvehub/data/$f" "$WORK/data/$f" 2>/dev/null || true; done
   NET=$(pct config "$OLD" | sed -n 's/^net0: //p')  # même pont et même adresse MAC → même IP en DHCP
   STORE=$(pct config "$OLD" | sed -n 's/^rootfs: \([^:]*\):.*/\1/p')
   NEW=$(pvesh get /cluster/nextid)
@@ -222,7 +235,7 @@ migrate)
   pct stop "$OLD"
   if ! provision "$NEW" "$STORE" "$NET" || ! {
        pct push "$NEW" "$WORK/env" /opt/pvehub/.env --perms 600
-       for f in apps.json push.json vapid.pem alerts.json reports.json; do [ -s "$WORK/data/$f" ] && pct push "$NEW" "$WORK/data/$f" "/opt/pvehub/data/$f"; done
+       for f in apps.json push.json vapid.pem alerts.json reports.json assistant.json; do [ -s "$WORK/data/$f" ] && pct push "$NEW" "$WORK/data/$f" "/opt/pvehub/data/$f" --perms 600; done
        if [ -s "$WORK/ssh/id_ed25519" ]; then
          ctsh "$NEW" "mkdir -p /opt/pvehub/ssh/.ssh"
          for f in id_ed25519 id_ed25519.pub known_hosts; do [ -s "$WORK/ssh/$f" ] && pct push "$NEW" "$WORK/ssh/$f" "/opt/pvehub/ssh/$f"; done

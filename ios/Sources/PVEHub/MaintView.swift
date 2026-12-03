@@ -424,7 +424,7 @@ struct JournalView: View {
                 Text(e.title.str)
                 if !sub.isEmpty { Text(sub).font(.subheadline).foregroundStyle(.secondary) }
                 if ask {
-                    Button("Demander à Hermes") {
+                    Button("Demander à l'assistant") {
                         let at = fullWhen(e.ts.num)
                         let body = e.body.str.replacingOccurrences(of: #"[.\s]+$"#, with: "", options: .regularExpression)
                         hub.chat.ask("\(e.title.str) (\(at)). Regarde pourquoi et dis-moi quoi faire.",

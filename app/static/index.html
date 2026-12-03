@@ -390,11 +390,11 @@ canvas{width:100%;height:120px;display:block}
     <section id="v-apps" class="hide"></section>
     <section id="v-exec" class="hide"></section>
     <section id="v-chat" class="hide">
-      <h1 class="large">Hermes</h1>
-      <div id="chatTitle" class="mute ell" style="margin:-6px 16px 10px;font-size:15px"></div>
+      <h1 class="large">Assistant</h1>
+      <div style="margin:-8px 16px 10px;display:flex;gap:8px;align-items:center;min-width:0"><button class="chip hide" id="aiPick" style="font-family:var(--font);color:var(--accent);flex:none;max-width:70%" aria-label="Choisir l'assistant et le modèle"></button><div id="chatTitle" class="mute ell" style="font-size:15px;min-width:0"></div></div>
       <div id="chat"></div>
       <div class="composer" id="composer">
-        <textarea id="prompt" rows="1" placeholder="Message" aria-label="Message à Hermes"></textarea>
+        <textarea id="prompt" rows="1" placeholder="Message" aria-label="Message à l'assistant"></textarea>
         <button class="send" id="sendBtn" aria-label="Envoyer"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg></button>
       </div>
     </section>
@@ -405,7 +405,7 @@ canvas{width:100%;height:120px;display:block}
     <button data-v="guests"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 2.2 20.5 7v10L12 21.8 3.5 17V7zm0 2.3L6 7.9l6 3.4 6-3.4zM5.5 9.6v6.2l5.5 3.1v-6.2zm13 0L13 12.7v6.2l5.5-3.1z"/></svg>Machines</button>
     <button data-v="apps"><svg viewBox="0 0 24 24" fill="currentColor"><rect x="3" y="3" width="8" height="8" rx="2.5"/><rect x="13" y="3" width="8" height="8" rx="2.5"/><rect x="3" y="13" width="8" height="8" rx="2.5"/><rect x="13" y="13" width="8" height="8" rx="2.5"/></svg>Apps</button>
     <button data-v="exec"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="4" width="19" height="16" rx="3" fill="currentColor" stroke="none"/><path d="m7 9 3 3-3 3M12.5 15H17" stroke="var(--bar)" stroke-width="2"/></svg>Commandes</button>
-    <button data-v="chat"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 3c5 0 9 3.4 9 7.6s-4 7.6-9 7.6c-.9 0-1.8-.1-2.6-.3L5 20.5l.9-3.9C4.1 15.2 3 13 3 10.6 3 6.4 7 3 12 3"/></svg>Hermes</button>
+    <button data-v="chat"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 3c5 0 9 3.4 9 7.6s-4 7.6-9 7.6c-.9 0-1.8-.1-2.6-.3L5 20.5l.9-3.9C4.1 15.2 3 13 3 10.6 3 6.4 7 3 12 3"/></svg>Assistant</button>
     <div class="side-foot"><span class="live" id="liveSide"><i></i>en direct</span></div>
   </nav>
 </div>
@@ -579,8 +579,8 @@ document.addEventListener("click", e => {
 });
 
 // ---------- navigation
-const TITLES = { dash: "Serveur", guests: "Machines", apps: "Apps", exec: "Commandes", chat: "Hermes" };
-// Hermes absent ou désactivé : son onglet disparaît (les boutons « Demander à Hermes » suivent S.ov.hermes)
+const TITLES = { dash: "Serveur", guests: "Machines", apps: "Apps", exec: "Commandes", chat: "Assistant" };
+// assistant absent ou désactivé : son onglet disparaît (les boutons « Demander à l'assistant » suivent S.ov.hermes)
 function applyHermes() {
   $(".tabbar [data-v=chat]").classList.toggle("hide", !S.ov?.hermes);
   if (!S.ov?.hermes && S.view === "chat") setView("dash");
@@ -738,7 +738,7 @@ function renderGuest() {
       <button class="rb" data-p="reboot" ${on ? "" : "disabled"}>${I.reboot}<span style="color:var(--label)">Redémarrer</span></button>
       <button class="kill" data-p="stop" ${on ? "" : "disabled"}>${I.kill}<span style="color:var(--label)">Forcer</span></button>
     </div>
-    ${S.ov?.hermes ? `<div class="group" style="margin-top:14px"><button class="cell icon tap act" id="askGuest">${icoBox(I.chat, "indigo")}<div class="body">Demander à Hermes</div>${I.chev}</button></div>` : ""}
+    ${S.ov?.hermes ? `<div class="group" style="margin-top:14px"><button class="cell icon tap act" id="askGuest">${icoBox(I.chat, "indigo")}<div class="body">Demander à l'assistant</div>${I.chev}</button></div>` : ""}
     <div class="hdr">Ressources</div><div class="group">
       <div class="cell icon">${icoBox(I.cpu, "orange")}<div class="body"><div class="row"><span class="grow">Processeur</span><span class="mute">${on ? cpu.toFixed(0) + " %" : "–"} · ${g.maxcpu} cœur${g.maxcpu > 1 ? "s" : ""}</span></div>${bar(on ? cpu : 0)}</div></div>
       <div class="cell icon">${icoBox(I.mem, "blue")}<div class="body"><div class="row"><span class="grow">Mémoire</span><span class="mute">${on ? fb(g.mem) : "–"} / ${fb(g.maxmem)}</span></div>${bar(on ? pct(g.mem, g.maxmem) : 0)}</div></div>
@@ -1757,6 +1757,10 @@ $("#maint").addEventListener("click", async e => {
 
 // ---------- quoi de neuf : la plus récente en premier ; l'id (date + lettre) doit croître à chaque ajout
 const CHANGES = [
+  { id: "2026-12-03a", title: "Assistant", items: [
+    "Branche d'autres IA en plus de Hermes : Claude, DeepSeek, Mistral, Qwen, OpenAI, Gemini, OpenRouter, Ollama… dans Réglages → Assistant.",
+    "En haut du chat, choisis le fournisseur et le modèle de chaque conversation.",
+    "L'assistant enquête seul : il lance des commandes sur l'hôte, un conteneur ou une VM, chacune après ton accord (Autoriser, Pour cette conversation ou Refuser)."] },
   { id: "2026-10-26a", title: "Téléchargements", items: [
     "Notification quand un film ou une série commence, puis finit de se télécharger dans qBittorrent : Réglages → Notifications → Téléchargements."] },
   { id: "2026-10-24b", title: "Hermes", items: [
@@ -1874,7 +1878,7 @@ function notifHtml() {
     ${sw("updates", "Résumé des mises à jour", "Une fois par semaine")}
     ${sw("dl", "Téléchargements", "Film ou série lancé, puis terminé (qBittorrent)")}
     ${s.dl ? `<button class="cell tap" id="qbCfg"><div class="body"><div class="t">qBittorrent</div><div class="s ell">${s.qb_url ? esc(s.qb_url) + (s.qb_user ? " · " + esc(s.qb_user) : "") : "À configurer"}</div></div>${I.chev}</button>` : ""}
-    ${sw("report", "Rapport du matin", S.ov?.hermes ? "Hermes résume l'état du serveur chaque jour" : "Résumé de l'état du serveur chaque jour")}
+    ${sw("report", "Rapport du matin", S.ov?.hermes ? "L'assistant résume l'état du serveur chaque jour" : "Résumé de l'état du serveur chaque jour")}
     ${s.report ? `<label class="cell"><div class="body">Heure du rapport</div><input type="time" class="picker" data-alert="report_time" value="${esc(s.report_time)}" style="direction:ltr"></label>` : ""}
     <button class="cell tap act" id="reportNow"><div class="body">Recevoir le rapport maintenant</div></button>`;
 }
@@ -1899,7 +1903,7 @@ async function qbConfig() {
 // ---------- rapport du matin
 async function reportNow() {
   let r; try { r = await api("/api/report/now", { body: {} }); } catch (e) { return toast("❌ " + e.message); }
-  const t = toast(S.ov?.hermes ? "⏳ Hermes rédige le rapport…" : "⏳ Préparation du rapport…", 600000);
+  const t = toast(S.ov?.hermes ? "⏳ L'assistant rédige le rapport…" : "⏳ Préparation du rapport…", 600000);
   for (let i = 0; i < 100; i++) {  // jusqu'à 5 min : Hermes peut prendre son temps
     await new Promise(res => setTimeout(res, 3000));
     try { const rep = (await api("/api/reports")).reports.find(x => x.ts >= r.started); if (rep) { t.remove(); return openReport(rep); } } catch {}
@@ -1993,7 +1997,7 @@ function renderJournal() {
     const ask = S.ov?.hermes && (e.kind === "alert" || /échec/.test(e.title));
     h += `<div class="cell icon ${e.url ? "tap" : ""}" ${e.url ? `data-jurl="${esc(e.url)}" role="button" tabindex="0"` : ""}>${icoBox(ico, col)}<div class="body"><div class="t">${esc(e.title)}</div>
       ${sub ? `<div class="s" style="line-height:1.35">${esc(sub)}</div>` : ""}
-      ${ask ? `<button class="chip" data-ask="${S.jEv.indexOf(e)}" style="margin-top:8px;color:var(--accent);font-family:var(--font)">Demander à Hermes</button>` : ""}</div>
+      ${ask ? `<button class="chip" data-ask="${S.jEv.indexOf(e)}" style="margin-top:8px;color:var(--accent);font-family:var(--font)">Demander à l'assistant</button>` : ""}</div>
       <div class="v" style="font-size:14px">${new Date(e.ts * 1000).toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" })}</div>${e.url ? I.chev : ""}</div>`;
   }
   if (day) h += "</div>";
@@ -2033,11 +2037,21 @@ const SET_SECTIONS = {
       <div class="bgs">${BGS.map(([k, l]) => `<button class="bgopt ${bg === k ? "on" : ""}" data-bg="${k}" aria-pressed="${bg === k}"><span class="pv" data-pv="${k}"><b></b><b></b></span>${l}</button>`).join("")}</div>`;
   },
   notif: () => `<div class="hdr">Notifications</div><div class="group">${notifHtml()}</div>${notifFooter()}`,
-  assistant: () => `<div class="hdr">Assistant</div>
-    <div class="group"><label class="cell"><div class="body"><div class="t">Hermes</div><div class="s">${S.ov?.hermes_configured ? "Onglet, « Demander à Hermes », rapport rédigé" : "Non configuré"}</div></div>
-      <span class="sw"><input type="checkbox" data-app="hermes" aria-label="Hermes" ${S.ov?.hermes ? "checked" : ""} ${S.ov?.hermes_configured ? "" : "disabled"}><span></span></span></label></div>
-    <div class="ftr">${S.ov?.hermes_configured ? "Désactivé, Hermes disparaît de l'app sur tous tes appareils et le rapport du matin devient factuel. Tes conversations sont gardées."
-      : "Pour brancher Hermes, renseigne HERMES_URL et HERMES_KEY (section 3 du README)."}</div>`,
+  assistant: () => {
+    const a = S.ai;
+    if (!a) return `<div class="hdr">Assistant</div><div class="group"><div class="cell"><div class="body mute">Chargement…</div></div></div>`;
+    return `<div class="hdr">Assistant</div>
+    <div class="group"><label class="cell"><div class="body"><div class="t">Assistant</div><div class="s">${a.providers.length ? "Onglet, « Demander à l'assistant », rapport rédigé" : "Ajoute un fournisseur ci-dessous"}</div></div>
+      <span class="sw"><input type="checkbox" data-app="hermes" aria-label="Assistant" ${S.ov?.hermes ? "checked" : ""} ${a.providers.length ? "" : "disabled"}><span></span></span></label></div>
+    <div class="hdr">Fournisseurs</div><div class="group">
+      ${a.providers.map(p => `<button class="cell tap" data-prov="${esc(p.id)}"><div class="body"><div class="t">${esc(p.name)}</div><div class="s">${esc(S.aiCheck?.[p.id] || " ")}</div></div>${I.chev}</button>`).join("")}
+      <button class="cell tap act" id="aiAdd"><div class="body">Ajouter un fournisseur</div></button></div>
+    ${a.providers.length ? `<div class="group">
+      <button class="cell tap" id="aiDefault"><div class="body">Nouvelles conversations</div><span class="v ell" style="max-width:55%">${esc(aiLabel(a.default))}</span>${I.chev}</button>
+      <button class="cell tap" id="aiReport"><div class="body">Rapport du matin</div><span class="v ell" style="max-width:55%">${esc(a.report ? aiLabel(a.report) : "Sans IA")}</span>${I.chev}</button></div>` : ""}
+    <div class="ftr">${a.exec ? "L'assistant peut lancer des commandes pour enquêter : chacune attend ton accord." : "Section Commandes désactivée : l'assistant discute et propose, sans rien lancer."}
+      Avec un fournisseur en ligne, la sortie des commandes que tu autorises part chez lui ; avec Ollama, rien ne sort de chez toi.</div>`;
+  },
   remote: () => `<div class="hdr">Accès à distance</div><div class="group">${remoteHtml()}</div>
     <div class="ftr">${S.remote?.state === "Running" ? "Depuis l'extérieur : l'app Tailscale doit être connectée sur ton téléphone, avec le même compte."
       : "Pour ouvrir l'app hors de chez toi, en HTTPS, lance cette commande dans le Shell de Proxmox."}</div>`,
@@ -2063,6 +2077,7 @@ function openSettings() {
   if (!S.setOpen) history.pushState({ set: 1 }, "");
   S.setOpen = true; el.scrollTop = 0; el.classList.add("open");
   api("/api/remote").then(r => { S.remote = r; setSec("remote"); }).catch(() => {});
+  loadAi().then(() => { setSec("assistant"); checkAi(); });
   api("/api/auth").then(r => { S.auth = r; setSec("security"); }).catch(() => {});
   pushState().then(() => setSec("notif"));
 }
@@ -2098,6 +2113,14 @@ $("#settings").addEventListener("click", async e => {
     return;
   }
   if (e.target.closest("#whatsNew")) return showChanges(CHANGES);
+  const pv = e.target.closest("[data-prov]");
+  if (pv || e.target.closest("#aiAdd")) { if (await editProvider(pv ? aiProv(pv.dataset.prov) : null)) { setSec("assistant"); checkAi(); refresh(); } return; }
+  for (const [id, k] of [["#aiDefault", "default"], ["#aiReport", "report"]]) {
+    if (!e.target.closest(id)) continue;
+    const c = await pickAi(S.ai[k], k === "report"); if (c === undefined) return;
+    try { S.ai = await api("/api/assistant/settings", { body: { [k]: c } }); } catch (err) { toast("❌ " + err.message); }
+    return setSec("assistant");
+  }
   if (e.target.closest("#doUpd")) return doUpdate();
   if (e.target.closest("#chkUpd")) { e.target.closest("#chkUpd").querySelector(".body").textContent = "Vérification…"; await checkVersion(true); return setSec("update"); }
   if (e.target.closest("#jLogins")) { closeSettings(); return openJournal("login"); }
@@ -2138,18 +2161,115 @@ function openPerms() {
   const auto = store.get("pvehub.auto", {});
   const m = document.createElement("div"); m.className = "modal";
   m.innerHTML = `<div class="card-sheet"><div class="grab"></div><div class="shead"><span style="width:60px"></span><h2>Autorisations</h2><button class="navbtn" style="font-weight:600;width:60px;justify-content:flex-end" data-close>OK</button></div>
-    <div class="hdr">Hermes peut, sans demander</div><div class="group">
+    <div class="hdr">L'assistant peut, sans demander</div><div class="group">
     ${AUTO_OK.map(([k, l]) => `<label class="cell"><div class="body">${l}</div><span class="sw"><input type="checkbox" data-k="${k}" ${auto[k] ? "checked" : ""} aria-label="${l}"><span></span></span></label>`).join("")}</div>
-    <div class="ftr">Quand Hermes propose une de ces actions, elle s'exécute tout de suite. Forcer l'arrêt, restaurer et supprimer demandent toujours ta confirmation.</div>
+    <div class="ftr">Quand l'assistant propose une de ces actions, elle s'exécute tout de suite. Forcer l'arrêt, restaurer et supprimer demandent toujours ta confirmation.</div>
     <div class="hdr">Ses propres commandes</div><div class="group"><div class="cell icon">${icoBox(I.shield, "orange")}<div class="body"><div class="t">Validation dans la conversation</div>
-      <div class="s" style="line-height:1.35">Quand Hermes veut lancer une commande sensible sur sa machine, une demande apparaît : Autoriser, Pour la session, Toujours ou Refuser.</div></div></div></div>
+      <div class="s" style="line-height:1.35">Chaque commande que l'assistant veut lancer attend ton accord : Autoriser, Pour cette conversation ou Refuser. Avec Hermes, « Toujours » est aussi proposé.</div></div></div></div>
     <div class="ftr">« Toujours » est retenu par Hermes lui-même ; pour l'annuler, modifie sa configuration.</div></div>`;
   m.onchange = e => { const k = e.target.dataset.k; if (k) { const a = store.get("pvehub.auto", {}); a[k] = e.target.checked; store.set("pvehub.auto", a); } };
   m.onclick = e => { if (e.target === m || e.target.closest("[data-close]")) m.remove(); };
   document.body.appendChild(m);
 }
 
-// ---------- chat Hermes
+// ---------- assistant : fournisseurs (Hermes, Claude, format OpenAI) et modèle de chaque conversation
+const aiProv = id => S.ai?.providers.find(p => p.id === id);
+const convAi = () => [S.conv.ai, S.ai?.default].find(c => c && aiProv(c.provider)) || null;
+const aiLabel = c => { const p = c && aiProv(c.provider); return p ? p.name + (c.model ? " · " + c.model : "") : "Choisir un assistant"; };
+async function loadAi() { try { S.ai = await api("/api/assistant"); } catch { } }
+// état de chaque fournisseur dans Réglages (liste des modèles, gardée 10 min par le serveur)
+function checkAi() {
+  for (const p of S.ai?.providers || []) {
+    (S.aiCheck ||= {})[p.id] ||= "Vérification…";
+    api("/api/assistant/models?" + qs({ id: p.id })).then(r => `✓ ${p.type === "hermes" ? "Joignable" : r.models.length + " modèle" + (r.models.length > 1 ? "s" : "")}`)
+      .catch(err => "⚠️ " + err.message).then(t => { S.aiCheck[p.id] = t; if (S.setOpen) setSec("assistant"); });
+  }
+}
+// fournisseur puis modèle (liste du fournisseur, recherche, ou nom saisi) : resolve {provider, model}, null (Sans IA) ou undefined
+function pickAi(cur, allowNone) {
+  return new Promise(res => {
+    const m = document.createElement("div"); m.className = "modal";
+    let prov = null, models = null, err = "";
+    const close = v => { m.remove(); res(v); };
+    const head = (left, title) => `<div class="grab"></div><div class="shead"><button class="navbtn" style="width:110px" data-back>${left}</button><h2>${esc(title)}</h2><span style="width:110px"></span></div>`;
+    const drawList = () => {
+      const q = (m.querySelector("#mQ")?.value || "").trim(), ql = q.toLowerCase();
+      const list = (models || []).filter(x => !ql || x.toLowerCase().includes(ql)).slice(0, 300);
+      m.querySelector("#mList").innerHTML = (err ? `<div class="ftr">⚠️ ${esc(err)}</div>` : models ? "" : `<div class="empty">Chargement des modèles…</div>`)
+        + `<div class="group">${q && !(models || []).includes(q) ? `<button class="cell tap act" data-model="${esc(q)}"><div class="body ell">Utiliser « ${esc(q)} »</div></button>` : ""}
+          ${list.map(x => `<button class="cell tap" data-model="${esc(x)}"><div class="body ell">${esc(x)}</div>${x === cur?.model && prov === cur?.provider ? "✓" : ""}</button>`).join("")}</div>`;
+    };
+    const draw = () => {
+      const p = aiProv(prov);
+      m.innerHTML = `<div class="card-sheet">${p ? head(I.back + "Fournisseurs", p.name) + `<div class="search"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg><input id="mQ" type="search" placeholder="Rechercher ou saisir un modèle" autocapitalize="off" spellcheck="false" aria-label="Modèle"></div><div id="mList"></div>`
+        : head("Annuler", "Assistant") + `<div class="group">${allowNone ? `<button class="cell tap" data-none><div class="body">Sans IA (rapport factuel)</div>${cur ? "" : "✓"}</button>` : ""}
+          ${S.ai.providers.map(x => `<button class="cell tap" data-p="${esc(x.id)}"><div class="body">${esc(x.name)}</div>${x.id === cur?.provider ? `<span class="v ell" style="max-width:50%">${esc(cur.model || "✓")}</span>` : ""}${I.chev}</button>`).join("")}</div>
+          ${S.ai.providers.length ? "" : `<div class="empty">Aucun fournisseur : ajoute-en un dans Réglages → Assistant.</div>`}`}</div>`;
+      if (p) { drawList(); m.querySelector("#mQ").oninput = drawList; }
+    };
+    m.onclick = async e => {
+      if (e.target === m) return close(undefined);
+      if (e.target.closest("[data-back]")) { if (!prov) return close(undefined); prov = null; return draw(); }
+      if (e.target.closest("[data-none]")) return close(null);
+      const md = e.target.closest("[data-model]"); if (md) return close({ provider: prov, model: md.dataset.model });
+      const pp = e.target.closest("[data-p]"); if (!pp) return;
+      if (aiProv(pp.dataset.p).type === "hermes") return close({ provider: pp.dataset.p, model: "" });  // Hermes choisit son modèle lui-même
+      prov = pp.dataset.p; models = null; err = ""; draw();
+      try { models = (await api("/api/assistant/models?" + qs({ id: prov }))).models; } catch (x) { err = x.message + " — tu peux saisir le nom du modèle."; }
+      if (prov === pp.dataset.p && m.isConnected) drawList();
+    };
+    draw();
+    document.body.appendChild(m);
+  });
+}
+// fiche d'un fournisseur : la clé n'est jamais réaffichée ; resolve true si quelque chose a changé
+function editProvider(p) {
+  return new Promise(res => {
+    const m = document.createElement("div"); m.className = "modal";
+    let preset = p?.preset || "claude";
+    const close = v => { m.remove(); res(v); };
+    const field = (id, label, value, attrs) => `<label class="cell"><div class="body">${label}</div><input class="picker" id="${id}" value="${esc(value || "")}" aria-label="${label}" style="direction:ltr" autocapitalize="off" autocomplete="off" spellcheck="false" ${attrs}></label>`;
+    const draw = () => {
+      const pr = S.ai.presets[preset];
+      m.innerHTML = `<div class="card-sheet"><div class="grab"></div><div class="shead"><button class="navbtn" style="width:84px" data-cancel>Annuler</button><h2>${p ? esc(p.name) : "Fournisseur"}</h2><button class="navbtn" style="font-weight:600;width:84px;justify-content:flex-end" data-ok>OK</button></div>
+        <div class="group">
+          <label class="cell"><div class="body">Type</div><select class="picker" id="pPreset" ${p ? "disabled" : ""}>${Object.entries(S.ai.presets).map(([k, v]) => `<option value="${k}" ${k === preset ? "selected" : ""}>${esc(v.name)}</option>`).join("")}</select>${I.chev}</label>
+          ${field("pName", "Nom", p?.name || pr.name, 'maxlength="40"')}
+          ${field("pUrl", "Adresse", p?.url || pr.url, `inputmode="url" placeholder="${esc(pr.hint || "https://…")}"`)}
+          ${field("pKey", "Clé", "", `type="password" placeholder="${p?.key ? esc(p.key) : preset === "ollama" ? "facultative" : "colle ta clé"}"`)}
+          ${pr.type === "anthropic" ? `<label class="cell"><div class="body"><div class="t">Secours si refus</div><div class="s">Anthropic relance sur un autre modèle Claude</div></div><span class="sw"><input type="checkbox" id="pFb" ${p?.fallback === false ? "" : "checked"} aria-label="Secours si refus"><span></span></span></label>` : ""}
+        </div>
+        <div class="ftr">${p?.key ? "Laisse la clé vide pour garder l'actuelle. Si tu changes l'adresse, retape la clé." : "La clé reste sur ton serveur PVE Hub et n'est jamais réaffichée."}
+          ${pr.type === "anthropic" && !S.ai.claude ? "<br>⚠️ Bibliothèque de Claude absente : relance la mise à jour de PVE Hub." : ""}</div>
+        ${p ? `<div class="group"><button class="cell tap act" data-test><div class="body">Tester</div></button><button class="cell tap act danger" data-del><div class="body">Supprimer</div></button></div>` : ""}</div>`;
+      m.querySelector("#pPreset").onchange = e => { preset = e.target.value; draw(); };
+    };
+    const test = async id => {
+      const t = toast("⏳ Test…", 30000);
+      try { const n = (await api("/api/assistant/models?" + qs({ id, fresh: 1 }))).models.length; t.remove(); toast(`✅ Ça répond${n ? ` (${n} modèle${n > 1 ? "s" : ""})` : ""}`); }
+      catch (err) { t.remove(); toast("⚠️ " + err.message, 8000); }
+    };
+    draw();
+    m.onclick = async e => {
+      if (e.target === m || e.target.closest("[data-cancel]")) return close(false);
+      if (e.target.closest("[data-test]")) return test(p.id);
+      if (e.target.closest("[data-del]")) {
+        if (!await confirmBox(`Supprimer ${esc(p.name)} ?`, "Sa clé est effacée du serveur. Tes conversations sont gardées.", "Supprimer", true)) return;
+        try { S.ai = await api("/api/assistant/provider/delete", { body: { id: p.id } }); } catch (err) { return toast("❌ " + err.message); }
+        return close(true);
+      }
+      if (!e.target.closest("[data-ok]")) return;
+      const v = id => m.querySelector(id)?.value.trim();
+      try {
+        const r = await api("/api/assistant/provider", { body: { id: p?.id, preset, name: v("#pName"), url: v("#pUrl") && withScheme(v("#pUrl")), key: v("#pKey"), fallback: m.querySelector("#pFb")?.checked ?? true } });
+        S.ai = r; delete S.aiCheck?.[r.id]; close(true); test(r.id);
+      } catch (err) { toast("❌ " + err.message, 6000); }
+    };
+    document.body.appendChild(m);
+  });
+}
+
+// ---------- chat de l'assistant
 const CHOICE = { once: "Autoriser", session: "Pour la session", always: "Toujours", deny: "Refuser" };
 const actionBlocks = text => [...text.matchAll(/```pvehub\n?([\s\S]*?)```/g)].map(m => m[1].trim());
 const SHELL = ["bash", "sh", "shell", "console", "zsh", "terminal"];
@@ -2208,10 +2328,13 @@ async function autoLxc(m) {
   if (!S.busy) { $("#prompt").value = "C'est autorisé, tu peux continuer."; send(); }  // Hermes attend la suite
 }
 function approvalsHtml(m) {
-  return (m.approvals || []).map((ap, i) => `<div class="inline"><div class="it">${I.shield.replace("<svg", '<svg width="16" height="16" style="color:var(--orange)"')}Hermes demande l'autorisation</div>
+  // réponse d'un fournisseur direct (run « pvh_ ») : « Pour cette conversation » vaut pour toutes ses commandes suivantes
+  const local = m.runId?.startsWith("pvh_"), label = c => local && c === "session" ? "Pour cette conversation" : CHOICE[c] || c;
+  return (m.approvals || []).map((ap, i) => `<div class="inline"><div class="it">${I.shield.replace("<svg", '<svg width="16" height="16" style="color:var(--orange)"')}${esc(m.by || "Hermes")} ${local ? "veut lancer une commande" : "demande l'autorisation"}</div>
     ${ap.description ? `<div class="is">${esc(ap.description)}</div>` : ""}${ap.command ? `<pre>${esc(ap.command)}</pre>` : ""}
-    ${ap.answer ? `<div class="done ${ap.answer === "deny" ? "no" : ""}">${ap.answer === "deny" ? "✕ Refusé" : "✓ " + esc(CHOICE[ap.answer] || ap.answer)}</div>`
-      : m.typing ? `<div class="ibtns">${(ap.choices || ["once", "deny"]).map(c => `<button class="ibtn ${c === "once" ? "pri" : c === "deny" ? "no" : ""}" data-ap="${i}" data-choice="${esc(c)}">${esc(CHOICE[c] || c)}</button>`).join("")}</div>`
+    ${ap.answer ? `<div class="done ${ap.answer === "deny" ? "no" : ""}">${ap.answer === "deny" ? "✕ Refusé" : "✓ " + esc(label(ap.answer))}</div>`
+      : m.typing ? `<div class="ibtns">${(ap.choices || ["once", "deny"]).map(c => `<button class="ibtn ${c === "once" ? "pri" : c === "deny" ? "no" : ""}" data-ap="${i}" data-choice="${esc(c)}">${esc(label(c))}</button>`).join("")}</div>
+        ${local ? `<div class="is">« Pour cette conversation » : ses commandes suivantes partiront sans te demander jusqu'à la fin de ce chat.</div>` : ""}`
       : `<div class="done no">Demande expirée</div>`}</div>`).join("");
 }
 function msgHtml(m, idx) {
@@ -2222,15 +2345,21 @@ function msgHtml(m, idx) {
   return `<div class="msg assistant" data-idx="${idx}">${tools}${body}${m.content ? lxcHtml(m) : ""}${approvalsHtml(m)}${m.typing && !m.content ? '<span class="typing"><i></i><i></i><i></i></span>' : ""}</div>`;
 }
 function renderChat() {
-  if (!S.ov?.hermes) { $("#chat").innerHTML = `<div class="empty">Hermes n'est pas configuré.<br>Renseigne HERMES_URL et HERMES_KEY dans /opt/pvehub/.env.</div>`; $("#composer").classList.add("hide"); return; }
+  $("#aiPick").classList.toggle("hide", !S.ov?.hermes || !S.ai?.providers.length);
+  $("#aiPick").textContent = aiLabel(convAi()) + " ▾";
+  if (!S.ov?.hermes) { $("#chat").innerHTML = `<div class="empty">Aucun assistant branché.<br>Ajoute-en un dans Réglages → Assistant.</div>`; $("#composer").classList.add("hide"); return; }
   $("#composer").classList.remove("hide");
   $("#chatTitle").textContent = S.chat.length ? S.conv.title || "" : "";
   $("#chat").innerHTML = S.chat.length ? S.chat.map(msgHtml).join("") + (S.chat.some(m => m.role !== "note") ? `<button class="chip" style="align-self:center;margin-top:16px;font-family:var(--font);color:var(--accent)" id="clearChat">Nouvelle conversation</button>` : "")
-    : `<div class="empty">Demande à Hermes comment va ton serveur, ou ce qu'il ferait.<br><br>
+    : `<div class="empty">Demande à l'assistant comment va ton serveur, ou ce qu'il ferait.<br><br>
       <button class="chip" data-ex="Comment va mon serveur ?">Comment va mon serveur ?</button><button class="chip" data-ex="Quelle machine consomme le plus ?">Quelle machine consomme le plus ?</button></div>`;
 }
 const scrollChat = () => requestAnimationFrame(() => scrollTo(0, document.body.scrollHeight));
-// ---------- conversations Hermes (sur le serveur : les mêmes sur tous les appareils)
+// ---------- conversations (sur le serveur : les mêmes sur tous les appareils)
+$("#aiPick").onclick = async () => {
+  const c = await pickAi(convAi()); if (!c) return;
+  S.conv.ai = c; saveChat(); renderChat();
+};
 S.conv = { id: null, title: "", messages: [] }; S.chat = S.conv.messages;
 const newId = () => [...crypto.getRandomValues(new Uint8Array(8))].map(b => b.toString(16).padStart(2, "0")).join("");
 function setConv(c) {
@@ -2248,7 +2377,7 @@ function saveChat(conv = S.conv) {
   if (c) Object.assign(c, { title: conv.title, updated: Date.now() / 1000, count: conv.messages.length });
   else S.chats.unshift({ id: conv.id, title: conv.title, updated: Date.now() / 1000, count: conv.messages.length, report: conv.report });
   clearTimeout(conv.timer);
-  conv.timer = setTimeout(() => api("/api/chats/save", { body: { id: conv.id, title: conv.title, report: conv.report,
+  conv.timer = setTimeout(() => api("/api/chats/save", { body: { id: conv.id, title: conv.title, report: conv.report, ai: conv.ai,
     messages: conv.messages.map(({ typing, ...m }) => typing && m.runId ? { ...m, typing } : m) } }).catch(e => toast("❌ Conversation non enregistrée : " + e.message)), 400);
 }
 async function loadChats() { try { S.chats = (await api("/api/chats")).chats; } catch { S.chats ||= []; } }
@@ -2288,7 +2417,7 @@ function closeChats() { S.cOpen = false; $("#chats").classList.remove("open"); }
 function renderChats() {
   const q = S.cQ.toLowerCase(), list = (S.chats || []).filter(c => !q || c.title.toLowerCase().includes(q));
   let h = `<div class="navbar" id="cnav"><div class="nt">Conversations</div>
-      <div class="side"><button class="navbtn" onclick="history.back()">${I.back}Hermes</button></div>
+      <div class="side"><button class="navbtn" onclick="history.back()">${I.back}Assistant</button></div>
       <div class="side r"><button class="navbtn" id="cEdit">${S.cEdit ? "<b>OK</b>" : "Modifier"}</button></div></div>
     <h1 class="large">Conversations</h1>
     <div class="search"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg><input id="cQ" type="search" placeholder="Rechercher" value="${esc(S.cQ)}" aria-label="Rechercher une conversation"></div>
@@ -2382,12 +2511,12 @@ async function send() {
   const content = (S.pending.length ? S.pending.join("\n") + "\n\n" : "") + text; S.pending = [];
   const conv = S.conv;
   S.chat.push({ role: "user", content: text, sent: content }); saveChat(conv);  // la question est gardée même si l'app se ferme
-  const reply = { role: "assistant", content: "", tools: [], approvals: [], typing: true }; S.chat.push(reply);
+  const ai = convAi(), reply = { role: "assistant", content: "", tools: [], approvals: [], typing: true, by: aiProv(ai?.provider)?.name }; S.chat.push(reply);
   S.busy = true; $("#sendBtn").disabled = true; renderChat(); scrollChat();
   const history = S.chat.filter(m => m !== reply && (m.role === "user" || m.role === "assistant") && (m.content || m.sent))
     .map(m => ({ role: m.role, content: m.sent || m.content }));
   try {
-    const r = await api("/api/chat", { body: { messages: history, conv: conv.id } });
+    const r = await api("/api/chat", { body: { messages: history, conv: conv.id, provider: ai?.provider, model: ai?.model } });
     reply.runId = r.run_id; saveChat(conv);  // le serveur suit la réponse : l'app peut se fermer
   } catch (e) {
     reply.content = "⚠️ " + e.message; reply.typing = false; S.busy = false; $("#sendBtn").disabled = false; paintMsg(reply); saveChat(conv); return;
@@ -2430,11 +2559,11 @@ async function followRun(reply, conv) {
             case "tool.started": if (j.tool && !reply.tools.includes(j.tool)) reply.tools.push(j.tool); break;
             case "approval.request": {
               const ap = { command: j.command, description: j.description, choices: j.choices, request_id: j.request_id, answer: answered[reply.approvals.length] };
-              reply.approvals.push(ap); paint(true); scrollChat(); if (!ap.answer && document.visibilityState === "visible") toast("🛡️ Hermes demande une autorisation"); break;
+              reply.approvals.push(ap); paint(true); scrollChat(); if (!ap.answer && document.visibilityState === "visible") toast(`🛡️ ${reply.by || "L'assistant"} demande une autorisation`); break;
             }
             case "approval.responded": { const p = reply.approvals.find(a => !a.answer); if (p) p.answer = j.choice; break; }
             case "run.completed": if (j.output) reply.content = j.output; break;
-            case "run.failed": case "run.interrupted": reply.content += (reply.content ? "\n\n" : "") + "⚠️ " + (j.error || "Hermes a échoué"); break;
+            case "run.failed": case "run.interrupted": reply.content += (reply.content ? "\n\n" : "") + "⚠️ " + (j.error || "L'assistant a échoué"); break;
             case "run.cancelled": reply.content += (reply.content ? "\n\n" : "") + "_(annulé)_"; break;
             case "pvehub.end": ended = true; break;
           }
@@ -2491,6 +2620,7 @@ async function start() {
   placeSheet();
   try { S.ov = await api("/api/overview"); } catch (e) { if (e.message === "Non connecté") return; }
   $("#login").classList.add("hide"); $("#app").classList.remove("hide");
+  await loadAi();
   applyHermes(); setView(S.view); loop();
   if ("serviceWorker" in navigator && window.isSecureContext) navigator.serviceWorker.register("/sw.js").catch(() => {});
   api("/api/schedules").then(r => { S.sched = r.items; }).catch(() => {});

@@ -20,7 +20,7 @@ struct SettingsView: View {
             Form {
                 appearance
                 notifications
-                assistant
+                AssistantSection()
                 remoteSection
                 update
                 security
@@ -133,7 +133,7 @@ struct SettingsView: View {
                         }
                     }
                 }
-                alertToggle("report", "Rapport du matin", hub.hermes ? "Hermes résume l'état du serveur chaque jour" : "Résumé de l'état du serveur chaque jour")
+                alertToggle("report", "Rapport du matin", hub.hermes ? "L'assistant résume l'état du serveur chaque jour" : "Résumé de l'état du serveur chaque jour")
                 if s.report.bool {
                     DatePicker("Heure du rapport", selection: Binding(get: { hmDate(s.report_time.str) }, set: { d in Task { await setAlert("report_time", hmString(d)) } }),
                                displayedComponents: .hourAndMinute)
@@ -178,32 +178,6 @@ struct SettingsView: View {
             push = J(p)
             hub.toast("✅ qBittorrent connecté")
         } catch { hub.fail(error, seconds: 7) }
-    }
-
-    // MARK: assistant
-    private var assistant: some View {
-        let configured = hub.ov?.hermes_configured.bool ?? false
-        return Section {
-            Toggle(isOn: Binding(get: { hub.hermes }, set: { v in Task { await setHermes(v) } })) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Hermes")
-                    Text(configured ? "Onglet, « Demander à Hermes », rapport rédigé" : "Non configuré").font(.subheadline).foregroundStyle(.secondary)
-                }
-            }
-            .disabled(!configured)
-        } header: { Text("Assistant") } footer: {
-            Text(configured ? "Désactivé, Hermes disparaît de l'app sur tous tes appareils et le rapport du matin devient factuel. Tes conversations sont gardées."
-                            : "Pour brancher Hermes, renseigne HERMES_URL et HERMES_KEY (section 3 du README).")
-        }
-    }
-    private func setHermes(_ v: Bool) async {
-        do {
-            let r = try await API.shared.post("/api/settings", ["hermes": v])
-            var o = hub.ov?.dict ?? [:]
-            o["hermes"] = r.hermes.bool
-            hub.ov = J(o)
-            if !r.hermes.bool && hub.tab == .chat { hub.tab = .server }
-        } catch { hub.fail(error) }
     }
 
     // MARK: accès à distance

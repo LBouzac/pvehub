@@ -3,7 +3,7 @@
 App native SwiftUI, construite sous Linux avec [xtool](https://github.com/xtool-org/xtool). Elle utilise l'API de ton
 serveur PVE Hub telle quelle : rien à changer côté serveur. Mêmes écrans que la version web : Serveur, Machines
 (fiche, ressources, snapshots, sauvegardes), Horaires, Apps et Store, Commandes et crontab, Maintenance, Journal,
-Hermes (réponses en direct, actions, autorisations) et Réglages.
+Assistant (Hermes, Claude, DeepSeek… : réponses en direct, commandes validées, actions) et Réglages.
 
 ## Prérequis (une seule fois)
 
