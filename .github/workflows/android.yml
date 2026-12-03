@@ -1,0 +1,32 @@
+# Compile l'APK Android à chaque changement dans android/ (ou à la main, onglet Actions) et le met en téléchargement.
+# Secrets facultatifs pour une signature fixe (mises à jour par-dessus l'app installée) : ANDROID_KEYSTORE, ANDROID_KEYSTORE_PASSWORD. Voir android/README.md.
+name: Android APK
+
+on:
+  workflow_dispatch:
+  push:
+    paths: [android/**, .github/workflows/android.yml]
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: android
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 17 }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: 8.14.3 }
+      - name: Tests et APK
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          VERSION_CODE: ${{ github.run_number }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/pvehub.jks"; export KEYSTORE_FILE="$RUNNER_TEMP/pvehub.jks"; fi
+          gradle test assembleRelease
+          mv build/outputs/apk/release/*.apk "$RUNNER_TEMP/PVEHub.apk"
+      - uses: actions/upload-artifact@v4
+        with: { name: PVEHub-apk, path: "${{ runner.temp }}/PVEHub.apk" }
