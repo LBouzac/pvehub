@@ -64,10 +64,10 @@ push_app() {  # $1 = CTID
 # Redémarrage différé de 3 s : lancé depuis l'onglet Commandes, la réponse arrive avant la coupure.
 # Gère Alpine (OpenRC) et les anciens conteneurs Debian (systemd).
 restart_app() {  # $1 = CTID
-  ctsh "$1" "if command -v rc-service >/dev/null; then setsid sh -c 'sleep 3; rc-service pvehub restart' >/dev/null 2>&1 </dev/null &
-    else U=/etc/systemd/system/pvehub.service  # ancien conteneur Debian : /opt est en lecture seule sauf data/
-      grep -q '^ReadWritePaths' \$U || { sed -i '/^ProtectSystem/a ReadWritePaths=/opt/pvehub/data' \$U && systemctl daemon-reload; }
-      systemd-run --quiet --on-active=3 systemctl restart pvehub; fi"
+  ctsh "$1" "command -v rc-service >/dev/null || { U=/etc/systemd/system/pvehub.service  # ancien conteneur Debian : /opt est en lecture seule sauf data/
+    grep -q '^ReadWritePaths' \$U || { sed -i '/^ProtectSystem/a ReadWritePaths=/opt/pvehub/data' \$U && systemctl daemon-reload; }; }"
+  # attente côté hôte : un processus laissé en fond dans le conteneur meurt à la fin de pct exec
+  setsid sh -c "sleep 3; pct exec $1 -- sh -c 'if command -v rc-service >/dev/null; then rc-service pvehub restart; else systemctl restart pvehub; fi'" >/dev/null 2>&1 </dev/null &
   echo "PVE Hub redémarre dans 3 secondes."
 }
 
