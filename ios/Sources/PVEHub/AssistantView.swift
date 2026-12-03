@@ -246,6 +246,12 @@ struct AssistantSection: View {
                         .font(.subheadline).foregroundStyle(.secondary)
                 }
             }
+            // sur une seule ligne : posés sur une Section, ils s'appliqueraient à chaque ligne (fiche ouverte puis refermée aussitôt)
+            .sheet(item: $editing, onDismiss: { Task { await check() } }) { ProviderSheet(provider: $0.p) }
+            .sheet(item: $picking) { k in
+                AiPicker(current: hub.aiChoice(hub.ai?[k.id] ?? J(nil)), allowNone: k.id == "report") { c in Task { await setChoice(k.id, c) } }
+            }
+            .task { await hub.loadAi(); await check() }
             .disabled(providers.isEmpty)
         } header: { Text("Assistant") }
         Section {
@@ -261,11 +267,6 @@ struct AssistantSection: View {
         } header: { Text("Fournisseurs") } footer: {
             if providers.isEmpty { Text(privacy) }
         }
-        .sheet(item: $editing, onDismiss: { Task { await check() } }) { ProviderSheet(provider: $0.p) }
-        .sheet(item: $picking) { k in
-            AiPicker(current: hub.aiChoice(hub.ai?[k.id] ?? J(nil)), allowNone: k.id == "report") { c in Task { await setChoice(k.id, c) } }
-        }
-        .task { await hub.loadAi(); await check() }
         if !providers.isEmpty, let a = hub.ai {
             Section {
                 Button { picking = PickRef(id: "default") } label: {
