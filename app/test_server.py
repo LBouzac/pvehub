@@ -168,6 +168,33 @@ assert it == {"id": "jellyfin", "name": "Jellyfin", "tags": ["media", "arr"], "c
               "os": "", "site": "https://jellyfin.org/"}, it
 assert srv.parse_cs_header("x", "#!/bin/bash\necho rien") is None
 assert not srv.RE_SLUG.match("jellyfin; rm -rf /") and srv.RE_SLUG.match("home-assistant")
+# store : apps du créateur (leur script s'installe comme un script communautaire, depuis son URL)
+r = srv.r_store({"source": "createur"})
+assert [a["id"] for a in r["items"]] == ["losint"] and all("script" not in a for a in r["items"]), r
+lances, vrai_thread, exec_avant = [], srv.threading.Thread, srv.EXEC_ENABLED
+srv.threading.Thread = lambda target, args, daemon: lances.append(args) or type("T", (), {"start": lambda self: None})()
+DEMANDE = {"source": "createur", "id": "losint", "node": "pve", "storage": "local-lvm", "tstorage": "local", "bridge": "vmbr0"}
+for exec_on, attendu in ((False, 403), (True, None)):
+    srv.EXEC_ENABLED = exec_on
+    try:
+        srv.r_store_install(dict(DEMANDE))
+        assert attendu is None, "installé sans la section Commandes"
+    except srv.ApiError as e:
+        assert e.status == attendu, e.status
+assert lances[-1][1:] == ("community", "losint", "local-lvm", "local", "vmbr0",
+                          "https://raw.githubusercontent.com/LBouzac/LOSINT/main/install.sh"), lances
+try:
+    srv.r_store_install({**DEMANDE, "id": "inconnue"}); raise AssertionError("app inconnue installée")
+except srv.ApiError as e:
+    assert e.status == 404
+srv.threading.Thread, srv.EXEC_ENABLED = vrai_thread, exec_avant
+cmds, vrai_ssh = [], srv.run_ssh_stream
+srv.run_ssh_stream = lambda cmd, cb, timeout: cmds.append(cmd) or 0
+srv.install_community({"log": []}, "losint", "zfs", "nas", "vmbr1", "https://exemple.test/install.sh")
+assert 'curl -fsSL https://exemple.test/install.sh' in cmds[-1] and "var_container_storage=zfs" in cmds[-1] and "var_brg=vmbr1" in cmds[-1], cmds
+srv.install_community({"log": []}, "jellyfin", "zfs", "nas", "vmbr1")
+assert "community-scripts/ProxmoxVE/main/ct/jellyfin.sh" in cmds[-1], cmds   # sans URL : script communautaire, comme avant
+srv.run_ssh_stream = vrai_ssh
 
 # rapport du matin : une fois par jour à l'heure choisie ; un état partiel ne fait pas planter la surveillance
 import datetime, tempfile

@@ -1394,7 +1394,7 @@ function renderStore() {
       <div class="side"><button class="navbtn" onclick="history.back()">${I.back}Apps</button></div>
       <div class="side r">${S.store.src === "community" ? `<button class="navbtn" id="storeRefresh">Actualiser</button>` : ""}</div></div>
     <h1 class="large">Store</h1>
-    <div class="seg" id="storeSrc"><button data-src="community" class="${S.store.src === "community" ? "on" : ""}">Communauté</button><button data-src="turnkey" class="${S.store.src === "turnkey" ? "on" : ""}">Officiel</button></div>
+    <div class="seg" id="storeSrc"><button data-src="community" class="${S.store.src === "community" ? "on" : ""}">Communauté</button><button data-src="turnkey" class="${S.store.src === "turnkey" ? "on" : ""}">Officiel</button><button data-src="createur" class="${S.store.src === "createur" ? "on" : ""}">Créateur</button></div>
     <div class="search"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg><input id="storeQ" type="search" placeholder="Rechercher une app" value="${esc(S.store.q)}" aria-label="Rechercher une app"></div>
     ${tags.length ? `<div class="chips" style="margin-bottom:12px" id="storeTags"><button class="chip" data-tag="" style="font-family:var(--font);${S.store.tag ? "" : "background:var(--accent);color:var(--on-accent)"}">Toutes</button>${tags.map(t =>
       `<button class="chip" data-tag="${esc(t)}" style="font-family:var(--font);${S.store.tag === t ? "background:var(--accent);color:var(--on-accent)" : ""}">${esc(t)}</button>`).join("")}</div>` : ""}
@@ -1409,9 +1409,10 @@ function renderStore() {
   else if (r.building && !r.items.length) h += `<div class="cell"><div class="body mute">Préparation du catalogue (première fois, quelques secondes)…</div></div>`;
   else if (!list.length) h += `<div class="cell"><div class="body mute">Aucune app ne correspond</div></div>`;
   else h += list.slice(0, 120).map(i => `<button class="cell tap" data-item="${esc(i.id)}" style="--inset:68px">${storeIcon(i)}<div class="body"><div class="t ell">${esc(i.name)}</div>
-      <div class="s ell">${esc(S.store.src === "turnkey" ? (i.desc || i.os) : [i.tags.join(", "), res(i)].filter(Boolean).join(" · "))}</div></div>${I.chev}</button>`).join("");
+      <div class="s ell">${esc(S.store.src !== "community" ? (i.desc || i.os) : [i.tags.join(", "), res(i)].filter(Boolean).join(" · "))}</div></div>${I.chev}</button>`).join("");
   h += `</div><div class="ftr">${!list || (r?.building && !r.items.length) ? "" : list.length > 120 ? `${list.length} apps : affine la recherche pour voir les autres. ` : list ? `${list.length} app${list.length > 1 ? "s" : ""}. ` : ""}${
     S.store.src === "community" ? `Scripts de la communauté <a href="https://github.com/community-scripts/ProxmoxVE" target="_blank" rel="noopener">Proxmox VE Helper-Scripts</a> (non officiels), installés avec leurs réglages par défaut.`
+      : S.store.src === "createur" ? "Apps publiées par l'auteur de PVE Hub, installées par leur script dans un nouveau conteneur."
       : "Modèles officiels de Proxmox (appliances TurnKey Linux), installés par l'API de Proxmox."}</div>
     <div style="height:calc(40px + env(safe-area-inset-bottom))"></div>`;
   $("#store").innerHTML = h; $("#store").scrollTop = sc;
@@ -1437,13 +1438,14 @@ async function openStoreItem(item, src) {
     `<option ${v === pick ? "selected" : ""}>${esc(v)}</option>`).join("")}</select>${I.chev}</label>` : `<div class="cell"><div class="body">${label}</div><div class="v" style="color:var(--red)">aucun</div></div>`;
   const draw = node => {
     const o = opts.find(x => x.node === node) || opts[0] || { bridges: [], rootdir: [], vztmpl: [] };
-    const community = src === "community", canInstall = (!community || S.store.items.community?.exec) && o.rootdir.length && o.vztmpl.length;
+    // community et createur : un script lancé en root sur l'hôte ; turnkey : l'API de Proxmox
+    const community = src === "community", script = src !== "turnkey", canInstall = (!script || S.store.items[src]?.exec) && o.rootdir.length && o.vztmpl.length;
     m.innerHTML = `<form class="card-sheet"><div class="grab"></div><div class="shead"><button type="button" class="navbtn" data-close style="width:84px">Fermer</button><h2></h2><span style="width:84px"></span></div>
       <div style="display:flex;align-items:center;gap:14px;margin:6px 16px 14px">${storeIcon(item).replace(/width:40px;height:40px/, "width:64px;height:64px")}
         <div style="min-width:0"><div style="font-size:22px;font-weight:700" class="ell">${esc(item.name)}</div>
-        <div class="mute" style="font-size:14px">${community ? "Script communautaire" : "Modèle officiel · TurnKey"}${item.site ? ` · <a href="${esc(item.site)}" target="_blank" rel="noopener">site</a>` : ""}</div></div></div>
+        <div class="mute" style="font-size:14px">${community ? "Script communautaire" : script ? "App du créateur" : "Modèle officiel · TurnKey"}${item.site ? ` · <a href="${esc(item.site)}" target="_blank" rel="noopener">site</a>` : ""}</div></div></div>
       ${item.desc ? `<div class="ftr" style="margin:0 32px 6px;font-size:15px;color:var(--label)">${esc(item.desc)}</div>` : ""}
-      <div class="group">${[[community ? "Ressources par défaut" : "Ressources", community ? res(item) || "—" : "2 cœurs · 1 Go · 8 Go disque"], ["Système", item.os || "—"], community ? ["Catégories", item.tags.join(", ") || "—"] : null]
+      <div class="group">${[[community ? "Ressources par défaut" : "Ressources", script ? res(item) || "—" : "2 cœurs · 1 Go · 8 Go disque"], ["Système", item.os || "—"], script ? ["Catégories", item.tags.join(", ") || "—"] : null]
         .filter(Boolean).map(([k, v]) => `<div class="cell"><div class="body">${k}</div><div class="v ell" style="max-width:60%;font-size:15px">${esc(v)}</div></div>`).join("")}</div>
       <div class="hdr">Installation</div><div class="group">
         ${opts.length > 1 ? sel("node", "Nœud", opts.map(x => x.node), o.node) : `<input type="hidden" name="node" value="${esc(o.node || "")}">`}
@@ -1452,9 +1454,10 @@ async function openStoreItem(item, src) {
         ${sel("bridge", "Réseau", o.bridges, o.bridges.includes("vmbr0") ? "vmbr0" : o.bridges[0])}
       </div>
       <div class="ftr">${community ? "Ce script de la communauté s'exécute <b>en root sur ton serveur</b> et crée un nouveau conteneur avec ses réglages par défaut (environ 2 à 10 minutes)."
+        : script ? "Le script d'installation de l'app s'exécute <b>en root sur ton serveur</b> et crée un nouveau conteneur (environ 5 à 10 minutes). Lis la fin du journal : elle donne l'adresse et, s'il y en a un, le mot de passe."
         : "Proxmox télécharge le modèle puis crée et démarre un nouveau conteneur. Un mot de passe root sera généré."}</div>
       <button class="bigbtn" ${canInstall ? "" : "disabled"}>Installer</button>
-      ${community && !S.store.items.community?.exec ? `<div class="ftr">Active la section Commandes pour installer depuis l'app.</div>` : ""}
+      ${script && !S.store.items[src]?.exec ? `<div class="ftr">Active la section Commandes pour installer depuis l'app.</div>` : ""}
       ${community ? `<button type="button" class="bigbtn" data-copycmd style="background:var(--fill);color:var(--accent)">Copier la commande (pour la console)</button>
         <div class="ftr">Pour choisir toi-même les réglages : colle cette commande dans le Shell de Proxmox et prends « Advanced ».</div>` : ""}
     </form>`;
@@ -1469,7 +1472,7 @@ async function openStoreItem(item, src) {
   m.addEventListener("submit", async e => {
     e.preventDefault();
     const v = Object.fromEntries(new FormData(f()));
-    if (src === "community" && !await confirmBox(`Installer ${esc(item.name)} ?`, "Le script communautaire va s'exécuter en root sur ton serveur.", "Installer")) return;
+    if (src !== "turnkey" && !await confirmBox(`Installer ${esc(item.name)} ?`, `Le script ${src === "community" ? "communautaire" : "d'installation"} va s'exécuter en root sur ton serveur.`, "Installer")) return;
     try {
       const r = await api("/api/store/install", { body: { source: src, id: item.id, ...v } });
       S.store.jobs[r.job] = { id: r.job, name: item.name, source: src, status: "running", log: [] }; saveJobs();

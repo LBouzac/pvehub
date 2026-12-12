@@ -2158,7 +2158,20 @@ def turnkey_catalog(node):
     return sorted(items, key=lambda x: x["name"].lower())
 
 
+# ---------------------------------------------------------------- store : apps du créateur
+# Apps publiées par l'auteur de PVE Hub : un script d'installation par app, lancé sur l'hôte comme un script communautaire
+# (mêmes variables var_container_storage / var_template_storage / var_brg). Ajouter une app = ajouter une entrée ici.
+CREATOR_APPS = [
+    {"id": "losint", "name": "LOSINT", "tags": ["vie privée", "sécurité"], "cpu": 2, "ram": 2048, "disk": 10, "os": "debian 12",
+     "desc": "Où traînent tes infos perso sur Internet : fuites, comptes, profils, pages web. Tri, suivi des suppressions RGPD "
+             "et rapport mensuel par email.",
+     "site": "https://github.com/LBouzac/LOSINT", "script": "https://raw.githubusercontent.com/LBouzac/LOSINT/main/install.sh"},
+]
+
+
 def r_store(q):
+    if q.get("source") == "createur":
+        return {"items": [{k: v for k, v in a.items() if k != "script"} for a in CREATOR_APPS], "exec": EXEC_ENABLED}
     node = q.get("node") or (pve("GET", "/nodes") or [{}])[0].get("node")
     if q.get("source") == "turnkey":
         if not RE_NODE.match(node or ""):
@@ -2212,8 +2225,8 @@ def job_log(job, line):
         job["vmid"] = int(m.group(1))
 
 
-def install_community(job, slug, store, tstore, bridge):
-    url = f"https://raw.githubusercontent.com/{CS_REPO}/main/ct/{slug}.sh"
+def install_community(job, slug, store, tstore, bridge, url=None):
+    url = url or f"https://raw.githubusercontent.com/{CS_REPO}/main/ct/{slug}.sh"  # url : script d'une app du créateur
     # mode=default + PHS_SILENT=1 : « installation par défaut », sans question ; les menus whiptail sont aussi
     # évités faute de vrai terminal (stdin fermé). TERM=xterm et non « dumb » : le script commence par « clear »,
     # qui échoue avec TERM=dumb et arrête tout (code 1).
@@ -2436,6 +2449,13 @@ def r_store_install(d):
         if not item or not RE_SLUG.match(item_id):
             raise ApiError(404, "Script inconnu")
         args = ("community", item_id, store, tstore, bridge)
+    elif source == "createur":
+        if not EXEC_ENABLED:
+            raise ApiError(403, "Active la section Commandes pour installer des scripts sur le serveur")
+        item = next((i for i in CREATOR_APPS if i["id"] == item_id), None)
+        if not item:
+            raise ApiError(404, "App inconnue")
+        args = ("community", item_id, store, tstore, bridge, item["script"])
     elif source == "turnkey":
         item = next((i for i in turnkey_catalog(node) if i["id"] == item_id), None)
         if not item:
