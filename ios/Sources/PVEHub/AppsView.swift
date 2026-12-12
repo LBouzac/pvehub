@@ -268,7 +268,7 @@ struct StoreView: View {
 
     var body: some View {
         List {
-            Picker("Source", selection: $src) { Text("Communauté").tag("community"); Text("Officiel").tag("turnkey") }
+            Picker("Source", selection: $src) { Text("Communauté").tag("community"); Text("Officiel").tag("turnkey"); Text("Créateur").tag("createur") }
                 .pickerStyle(.segmented).listRowBackground(Color.clear).listRowInsets(EdgeInsets())
             if !tags.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
@@ -328,7 +328,7 @@ struct StoreView: View {
         }
         .task { await loadRemoved() }
         .sheet(item: Binding(get: { item.map { StoreItemRef(item: $0, src: src) } }, set: { item = $0?.item })) { ref in
-            StoreItemSheet(item: ref.item, src: ref.src, exec: items["community"]?.exec.bool ?? false) { job in follow = job }
+            StoreItemSheet(item: ref.item, src: ref.src, exec: items[ref.src]?.exec.bool ?? false) { job in follow = job }
         }
         .sheet(item: Binding(get: { follow.map(JobRef.init) }, set: { follow = $0?.id }), onDismiss: { Task { await loadRemoved() } }) { JobSheet(jobId: $0.id) }
     }
@@ -347,7 +347,7 @@ struct StoreView: View {
                             AppLogo(name: i.name.str, sources: src == "community" ? [csIcon(i.id)] : [], size: 40)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(i.name.str).lineLimit(1)
-                                Text(src == "turnkey" ? (i.desc.str.isEmpty ? i.os.str : i.desc.str) : [i.tags.strs.joined(separator: ", "), resources(i)].filter { !$0.isEmpty }.joined(separator: " · "))
+                                Text(src != "community" ? (i.desc.str.isEmpty ? i.os.str : i.desc.str) : [i.tags.strs.joined(separator: ", "), resources(i)].filter { !$0.isEmpty }.joined(separator: " · "))
                                     .font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
                             }
                             Spacer()
@@ -366,6 +366,7 @@ struct StoreView: View {
             s = list.count > 120 ? "\(list.count) apps : affine la recherche pour voir les autres. " : "\(plural(list.count, "app")). "
         }
         return s + (src == "community" ? "Scripts de la communauté Proxmox VE Helper-Scripts (non officiels), installés avec leurs réglages par défaut."
+                    : src == "createur" ? "Apps publiées par l'auteur de PVE Hub, installées par leur script dans un nouveau conteneur."
                                        : "Modèles officiels de Proxmox (appliances TurnKey Linux), installés par l'API de Proxmox.")
     }
 
@@ -441,8 +442,9 @@ struct StoreItemSheet: View {
     @State private var busy = false
 
     private var community: Bool { src == "community" }
+    private var script: Bool { src != "turnkey" }  // community et createur : un script lancé en root sur l'hôte
     private var o: J? { opts?.first { $0.node.str == node } ?? opts?.first }
-    private var canInstall: Bool { (!community || exec) && !(o?.rootdir.arr.isEmpty ?? true) && !(o?.vztmpl.arr.isEmpty ?? true) }
+    private var canInstall: Bool { (!script || exec) && !(o?.rootdir.arr.isEmpty ?? true) && !(o?.vztmpl.arr.isEmpty ?? true) }
 
     var body: some View {
         NavigationStack {
@@ -452,16 +454,16 @@ struct StoreItemSheet: View {
                         AppLogo(name: item.name.str, sources: community ? [csIcon(item.id)] : [], size: 64)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(item.name.str).font(.title2.bold()).lineLimit(1)
-                            Text(community ? "Script communautaire" : "Modèle officiel · TurnKey").font(.subheadline).foregroundStyle(.secondary)
+                            Text(community ? "Script communautaire" : script ? "App du créateur" : "Modèle officiel · TurnKey").font(.subheadline).foregroundStyle(.secondary)
                             if let u = URL(string: item.site.str), !item.site.str.isEmpty { Button("Site") { openURL(u) }.font(.subheadline) }
                         }
                     }
                     if !item.desc.str.isEmpty { Text(item.desc.str) }
                 }
                 Section {
-                    LabeledContent(community ? "Ressources par défaut" : "Ressources", value: community ? (resources(item).isEmpty ? "—" : resources(item)) : "2 cœurs · 1 Go · 8 Go disque")
+                    LabeledContent(community ? "Ressources par défaut" : "Ressources", value: script ? (resources(item).isEmpty ? "—" : resources(item)) : "2 cœurs · 1 Go · 8 Go disque")
                     LabeledContent("Système", value: item.os.str.isEmpty ? "—" : item.os.str)
-                    if community { LabeledContent("Catégories", value: item.tags.strs.isEmpty ? "—" : item.tags.strs.joined(separator: ", ")) }
+                    if script { LabeledContent("Catégories", value: item.tags.strs.isEmpty ? "—" : item.tags.strs.joined(separator: ", ")) }
                 }
                 Section {
                     if let opts {
@@ -472,13 +474,14 @@ struct StoreItemSheet: View {
                     } else { LoadingRow() }
                 } header: { Text("Installation") } footer: {
                     Text(community ? "Ce script de la communauté s'exécute en root sur ton serveur et crée un nouveau conteneur avec ses réglages par défaut (environ 2 à 10 minutes)."
+                         : script ? "Le script d'installation de l'app s'exécute en root sur ton serveur et crée un nouveau conteneur (environ 5 à 10 minutes). Lis la fin du journal : elle donne l'adresse et, s'il y en a un, le mot de passe."
                                    : "Proxmox télécharge le modèle puis crée et démarre un nouveau conteneur. Un mot de passe root sera généré.")
                 }
                 Section {
                     Button { Task { await install() } } label: { HStack { Spacer(); Text("Installer").bold(); Spacer() } }
                         .disabled(!canInstall || busy)
                 } footer: {
-                    if community && !exec { Text("Active la section Commandes pour installer depuis l'app.") }
+                    if script && !exec { Text("Active la section Commandes pour installer depuis l'app.") }
                 }
                 if community {
                     Section {
@@ -522,7 +525,7 @@ struct StoreItemSheet: View {
     }
 
     private func install() async {
-        if community, !(await Dialog.confirm("Installer \(item.name.str) ?", "Le script communautaire va s'exécuter en root sur ton serveur.", "Installer")) { return }
+        if script, !(await Dialog.confirm("Installer \(item.name.str) ?", "Le script \(community ? "communautaire" : "d'installation") va s'exécuter en root sur ton serveur.", "Installer")) { return }
         busy = true
         defer { busy = false }
         do {
