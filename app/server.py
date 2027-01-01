@@ -514,17 +514,25 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         for k, v in (extra or {}).items():
             self.send_header(k, v)
+        if self.close_connection:
+            self.send_header("Connection", "close")
         self.end_headers()
         self.wfile.write(body)
 
+    def read_body(self):
+        """Lu avant toute réponse, même un refus : sinon il serait pris pour le début de la requête suivante."""
+        size = self.headers.get("Content-Length") or "0"
+        n = int(size) if re.fullmatch(r"[0-9]{1,18}", size) else -1
+        if n < 0 or n > 1_000_000 or "Transfer-Encoding" in self.headers:
+            self.close_connection = True  # corps laissé dans la connexion : elle ne peut plus servir
+            raise ApiError(413, "Requête trop grande") if n > 1_000_000 else ApiError(400, "Requête invalide")
+        self.raw = self.rfile.read(n)
+
     def body(self):
-        n = int(self.headers.get("Content-Length") or 0)
-        if n > 1_000_000:
-            raise ApiError(413, "Requête trop grande")
-        if not n:
+        if not self.raw:
             return {}
         try:
-            return json.loads(self.rfile.read(n))
+            return json.loads(self.raw)
         except ValueError:
             raise ApiError(400, "JSON invalide")
 
@@ -562,6 +570,7 @@ class Handler(BaseHTTPRequestHandler):
     def dispatch(self, method):
         path = urllib.parse.urlsplit(self.path).path
         try:
+            self.read_body()
             if not path.startswith("/api/"):
                 if method != "GET":
                     raise ApiError(405, "Méthode non autorisée")

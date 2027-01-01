@@ -846,3 +846,27 @@ assert srv.r_chat_get({"id": "beef0002"})["ai"] == {"provider": OP, "model": "m-
 assert srv._runs["pvh_1"]["reply"]["by"] == "Mistral"
 fake.shutdown()
 print("assistant ok")
+
+# ---- connexion gardée ouverte : le corps d'une requête refusée ne déborde pas sur la suivante
+import http.client
+garde, srv.auth_enabled = srv.auth_enabled, lambda: True
+web = http.server.ThreadingHTTPServer(("127.0.0.1", 0), srv.Handler)
+web.daemon_threads = True
+threading.Thread(target=web.serve_forever, daemon=True).start()
+JSON_H = {"Content-Type": "application/json"}
+for chemin, entetes, attendu in (("/api/logout", JSON_H, 200), ("/api/power", JSON_H, 401), ("/api/login", {"Content-Type": "text/plain"}, 415),
+                                 ("/page", JSON_H, 405), ("/api/power", {**JSON_H, "Content-Length": "2000000"}, 413),
+                                 ("/api/power", {**JSON_H, "Content-Length": "-1"}, 400),
+                                 ("/api/power", {**JSON_H, "Transfer-Encoding": "chunked"}, 400)):
+    c = http.client.HTTPConnection("127.0.0.1", web.server_port, timeout=5)
+    c.request("POST", chemin, b'{"a": 1}', entetes)
+    r = c.getresponse()
+    assert r.status == attendu and ("error" in _j.loads(r.read())) == (attendu != 200), (chemin, r.status)
+    assert (r.getheader("Connection") == "close") == (attendu in (400, 413)), (chemin, attendu)   # corps non lisible : on raccroche
+    c.request("GET", "/api/auth")   # même connexion, sauf si le serveur a annoncé qu'il la fermait
+    r = c.getresponse()
+    assert r.status == 401 and _j.loads(r.read())["error"] == "Non connecté", (chemin, r.status)
+    c.close()
+web.shutdown()
+srv.auth_enabled = garde
+print("connexion ok")
