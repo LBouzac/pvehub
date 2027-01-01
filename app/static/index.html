@@ -1436,6 +1436,35 @@ async function openStoreItem(item, src) {
   const opts = S.storeOpts, m = document.createElement("div"); m.className = "modal";
   const sel = (name, label, values, pick) => values.length ? `<label class="cell"><div class="body">${label}</div><select name="${name}" class="picker">${values.map(v =>
     `<option ${v === pick ? "selected" : ""}>${esc(v)}</option>`).join("")}</select>${I.chev}</label>` : `<div class="cell"><div class="body">${label}</div><div class="v" style="color:var(--red)">aucun</div></div>`;
+  const vals = Object.fromEntries((item.fields || []).map(x => [x.name, x.default || ""]));  // gardées quand changer de nœud redessine
+  const reqField = x => x.options
+    ? `<label class="cell"><div class="body">${esc(x.label)}</div><select name="${x.name}" class="picker" required>${[...(x.default ? [] : [""]), ...x.options].map(v =>
+      `<option value="${esc(v)}" ${v === vals[x.name] ? "selected" : ""}>${esc(v === "yes" ? "Oui" : v || "Choisir…")}</option>`).join("")}</select>${I.chev}</label>`
+    : `<label class="cell"><div class="body" style="padding:10px 0"><div class="s">${esc(x.label)}</div><input name="${x.name}" type="${x.secret ? "password" : "text"}" value="${esc(vals[x.name])}" placeholder="${esc(x.hint)}" required
+      style="width:100%;border:0;background:none;color:var(--label);font:inherit;padding:4px 0 0" autocapitalize="off" autocomplete="${x.secret ? "new-password" : "off"}" spellcheck="false"></div></label>`;
+  // Adresse : fixe avec une IP libre proposée par le serveur, sinon DHCP. Les apps du créateur sont toujours en DHCP.
+  const net = { fixed: true, ip: "", gateway: "", busy: false }; let ipSeq = 0;
+  const drawIp = () => {
+    const box = m.querySelector("#ipBox"); if (!box) return;
+    const input = (name, label, hint) => `<label class="cell"><div class="body">${label}</div><input class="picker" name="${name}" value="${esc(net[name])}" placeholder="${net.busy ? "recherche…" : hint}" required style="direction:ltr" autocapitalize="off" autocomplete="off" spellcheck="false"></label>`;
+    box.innerHTML = `<div class="hdr">Adresse IP</div><div class="group">
+      <label class="cell"><div class="body">Type</div><select id="ipMode" class="picker"><option value="1" ${net.fixed ? "selected" : ""}>Fixe</option><option value="" ${net.fixed ? "" : "selected"}>Automatique (DHCP)</option></select>${I.chev}</label>
+      ${net.fixed ? input("ip", "Adresse", "192.168.1.210/24") + input("gateway", "Passerelle", "192.168.1.1") : ""}</div>
+      <div class="ftr">${!net.fixed ? "Ta box choisit l'adresse : elle peut changer." : net.busy ? "Recherche d'une adresse libre…"
+        : net.found ? "Cette adresse est libre en ce moment. Tu peux la modifier ; choisis-la hors de la plage DHCP de ta box." : "Aucune adresse à proposer sur ce réseau : saisis-la, ou choisis Automatique."}</div>`;
+  };
+  const suggestIp = async () => {
+    if (src === "createur") return;
+    const seq = ++ipSeq, v = new FormData(m.querySelector("form"));
+    Object.assign(net, { ip: "", gateway: "", busy: true, found: false }); drawIp();
+    let r = {};
+    try { r = await api(`/api/store/ip?node=${encodeURIComponent(v.get("node"))}&bridge=${encodeURIComponent(v.get("bridge"))}`); } catch { /* sans proposition : DHCP */ }
+    if (seq !== ipSeq || !m.isConnected) return;
+    const typed = net.ip;  // l'utilisateur n'a pas attendu la proposition
+    Object.assign(net, { busy: false, found: !typed && !!r.ip, ip: typed || r.ip || "", gateway: net.gateway || r.gateway || "" });
+    if (!net.ip) net.fixed = false;
+    drawIp();
+  };
   const draw = node => {
     const o = opts.find(x => x.node === node) || opts[0] || { bridges: [], rootdir: [], vztmpl: [] };
     // community et createur : un script lancé en root sur l'hôte ; turnkey : l'API de Proxmox
@@ -1445,14 +1474,20 @@ async function openStoreItem(item, src) {
         <div style="min-width:0"><div style="font-size:22px;font-weight:700" class="ell">${esc(item.name)}</div>
         <div class="mute" style="font-size:14px">${community ? "Script communautaire" : script ? "App du créateur" : "Modèle officiel · TurnKey"}${item.site ? ` · <a href="${esc(item.site)}" target="_blank" rel="noopener">site</a>` : ""}</div></div></div>
       ${item.desc ? `<div class="ftr" style="margin:0 32px 6px;font-size:15px;color:var(--label)">${esc(item.desc)}</div>` : ""}
-      <div class="group">${[[community ? "Ressources par défaut" : "Ressources", script ? res(item) || "—" : "2 cœurs · 1 Go · 8 Go disque"], ["Système", item.os || "—"], script ? ["Catégories", item.tags.join(", ") || "—"] : null]
+      <div class="group">${[src === "createur" ? ["Ressources", res(item) || "—"] : null, ["Système", item.os || "—"], script ? ["Catégories", item.tags.join(", ") || "—"] : null]
         .filter(Boolean).map(([k, v]) => `<div class="cell"><div class="body">${k}</div><div class="v ell" style="max-width:60%;font-size:15px">${esc(v)}</div></div>`).join("")}</div>
+      ${item.fields?.length ? `<div class="hdr">Réglages obligatoires</div><div class="group">${item.fields.map(reqField).join("")}</div>
+        <div class="ftr">Cette app ne peut pas s'installer sans ces valeurs.</div>` : ""}
       <div class="hdr">Installation</div><div class="group">
         ${opts.length > 1 ? sel("node", "Nœud", opts.map(x => x.node), o.node) : `<input type="hidden" name="node" value="${esc(o.node || "")}">`}
         ${sel("storage", "Disque du conteneur", o.rootdir, o.rootdir.find(x => /lvm|zfs/i.test(x)) || o.rootdir[0])}
         ${sel("tstorage", "Modèles", o.vztmpl, o.vztmpl.includes("local") ? "local" : o.vztmpl[0])}
         ${sel("bridge", "Réseau", o.bridges, o.bridges.includes("vmbr0") ? "vmbr0" : o.bridges[0])}
       </div>
+      ${src === "createur" ? "" : `<div class="hdr">Ressources</div><div class="group">${[["cpu", "Cœurs", o.cpu, 1], ["ram", "Mémoire (Mo)", o.ram && Math.floor(o.ram / 1048576), 128], ["disk", "Disque (Go)", 16384, 1]].map(([k, l, max, min]) =>
+        `<label class="cell"><div class="body">${l}</div><input class="picker" name="${k}" type="number" inputmode="numeric" step="1" min="${min}" max="${max || ""}" value="${esc(size[k])}" placeholder="par défaut" style="direction:ltr"></label>`).join("")}</div>
+        <div class="ftr" id="sizeNote"></div>`}
+      <div id="ipBox"></div>
       <div class="ftr">${community ? "Ce script de la communauté s'exécute <b>en root sur ton serveur</b> et crée un nouveau conteneur avec ses réglages par défaut (environ 2 à 10 minutes)."
         : script ? "Le script d'installation de l'app s'exécute <b>en root sur ton serveur</b> et crée un nouveau conteneur (environ 5 à 10 minutes). Lis la fin du journal : elle donne l'adresse et, s'il y en a un, le mot de passe."
         : "Proxmox télécharge le modèle puis crée et démarre un nouveau conteneur. Un mot de passe root sera généré."}</div>
@@ -1461,10 +1496,30 @@ async function openStoreItem(item, src) {
       ${community ? `<button type="button" class="bigbtn" data-copycmd style="background:var(--fill);color:var(--accent)">Copier la commande (pour la console)</button>
         <div class="ftr">Pour choisir toi-même les réglages : colle cette commande dans le Shell de Proxmox et prends « Advanced ».</div>` : ""}
     </form>`;
+    sizeNote();
+  };
+  // Ressources : préremplies avec celles de l'app ; on prévient sans bloquer (un stockage peut être surréservé)
+  const size = { cpu: item.cpu || "", ram: item.ram || "", disk: item.disk || "" };
+  const sizeNote = () => {
+    const el = m.querySelector("#sizeNote"); if (!el) return;
+    const st = m.querySelector("[name=storage]")?.value, free = opts.find(x => x.node === m.querySelector("[name=node]").value)?.free?.[st];
+    const low = ["cpu", "ram", "disk"].some(k => size[k] && item[k] && +size[k] < item[k]);
+    el.innerHTML = (res(item) ? `Conseillé : ${esc(res(item))}.` : "") + (low ? " <b>En dessous, l'installation peut échouer.</b>" : "")
+      + (free != null && size.disk * 1073741824 > free ? ` <b style="color:var(--red)">Il ne reste que ${fb(free)} sur ${esc(st)}.</b>` : "");
   };
   draw(opts[0]?.node);
   const f = () => m.querySelector("form");
-  m.addEventListener("change", e => { if (e.target.name === "node") draw(e.target.value); });
+  m.addEventListener("input", e => {
+    if (e.target.name in vals) vals[e.target.name] = e.target.value;
+    if (e.target.name in size) { size[e.target.name] = e.target.value; sizeNote(); }
+    if (e.target.name === "ip" || e.target.name === "gateway") net[e.target.name] = e.target.value;
+  });
+  m.addEventListener("change", e => {
+    if (e.target.name === "node") draw(e.target.value);
+    if (e.target.name === "storage") sizeNote();
+    if (e.target.name === "node" || e.target.name === "bridge") suggestIp();
+    if (e.target.id === "ipMode") { net.fixed = !!e.target.value; drawIp(); }
+  });
   m.addEventListener("click", e => {
     if (e.target === m || e.target.closest("[data-close]")) m.remove();
     if (e.target.closest("[data-copycmd]")) copyText(csCommand(item.id));
@@ -1480,28 +1535,43 @@ async function openStoreItem(item, src) {
     } catch (err) { toast("❌ " + err.message, 6000); }
   });
   document.body.appendChild(m);
+  suggestIp();
 }
-const JOB_WORD = { uninstall: ["Désinstallation", "Désinstallé"], restore: ["Réinstallation", "Réinstallé"] };
+const JOB_WORD = { uninstall: ["Désinstallation", "Désinstallé"], restore: ["Réinstallation", "Réinstallé"], cleanup: ["Suppression", "Supprimé"] };
 const saveJobs = () => store.set("pvehub.storeJobs", Object.fromEntries(Object.entries(S.store.jobs).slice(-10)));
 function followJob(job) {
   const m = document.createElement("div"); m.className = "modal";
   let stop = false;
   const draw = () => {
-    const done = job.status !== "running", un = job.kind === "uninstall";
+    const done = job.status !== "running", un = job.kind === "uninstall", failed = job.status === "error";
     m.innerHTML = `<div class="card-sheet"><div class="grab"></div><div class="shead"><span style="width:84px"></span><h2>${esc(job.name)}</h2><button class="navbtn" style="font-weight:600;width:84px;justify-content:flex-end" data-close>${done ? "OK" : "Masquer"}</button></div>
       <div class="group" style="margin-top:12px"><div class="cell"><div class="body"><div class="t">${job.status === "running" ? `⏳ ${JOB_WORD[job.kind]?.[0] || "Installation"} en cours…` : job.status === "done" ? `✅ ${JOB_WORD[job.kind]?.[1] || "Installé"}` : "❌ Échec"}</div>
         ${job.error ? `<div class="s" style="color:var(--red)">${esc(job.error)}</div>` : ""}${job.vmid ? `<div class="s">Conteneur ${job.vmid}</div>` : ""}</div></div>
         ${job.url && !un ? `<a class="cell tap act" href="${esc(job.url)}" target="_blank" rel="noopener"><div class="body">Ouvrir ${esc(job.url)}</div></a>` : ""}
         ${job.password ? `<div class="cell"><div class="body">Mot de passe root</div><div class="v" style="font-family:var(--mono);font-size:15px">${esc(job.password)}</div></div>
           <button class="cell tap act" data-copypw><div class="body">Copier le mot de passe</div></button>` : ""}</div>
+      ${failed && (job.retry || job.leftover) ? `<div class="group">${job.retry ? `<button class="cell tap act" data-failed="retry"><div class="body">Réessayer avec les mêmes réglages</div></button>` : ""}
+        ${job.leftover ? `<button class="cell tap act" data-failed="cleanup"><div class="body" style="color:var(--red)">Supprimer le conteneur ${job.leftover}</div></button>` : ""}</div>
+        ${job.leftover ? `<div class="ftr">L'installation ratée a laissé le conteneur ${job.leftover}. « Réessayer » le supprime d'abord.</div>` : ""}` : ""}
       ${job.password && done ? `<div class="ftr" style="line-height:1.4">Dernière étape : dans Proxmox, ouvre la <b>Console</b> du conteneur ${job.vmid} et connecte-toi en <b>root</b> avec ce mot de passe. L'assistant TurnKey te demande alors les mots de passe de l'application et termine sa configuration. Note ce mot de passe : il ne sera plus affiché.</div>` : ""}
-      ${done && job.status === "done" && !job.password ? `<div class="ftr">${un ? "Avec une sauvegarde, l'app reste réinstallable depuis le Store (section « Désinstallées »)." : "L'app apparaîtra dans l'onglet Apps (Modifier → toucher l'app pour la désinstaller)."}</div>` : ""}
+      ${done && job.status === "done" && !job.password && job.kind !== "cleanup" ? `<div class="ftr">${un ? "Avec une sauvegarde, l'app reste réinstallable depuis le Store (section « Désinstallées »)." : "L'app apparaîtra dans l'onglet Apps (Modifier → toucher l'app pour la désinstaller)."}</div>` : ""}
       <div class="hdr">Journal</div><div class="group"><pre class="out" id="jobLog">${esc((job.log || []).slice(-40).join("\n") || "…")}</pre></div></div>`;
     const pre = m.querySelector("#jobLog"); pre.scrollTop = pre.scrollHeight;
   };
   draw();
-  m.addEventListener("click", e => {
+  m.addEventListener("click", async e => {
     if (e.target === m || e.target.closest("[data-close]")) { stop = true; m.remove(); if (S.storeOpen) renderStore(); }
+    const op = e.target.closest("[data-failed]")?.dataset.failed;
+    if (op) {
+      const retry = op === "retry", warn = job.leftover ? `Le conteneur ${job.leftover} et ses disques seront supprimés définitivement.` : "";
+      if (!await confirmBox(retry ? `Réessayer ${esc(job.name)} ?` : `Supprimer le conteneur ${job.leftover} ?`, warn, retry ? "Réessayer" : "Supprimer", !!job.leftover)) return;
+      try {
+        const r = await api("/api/store/failed", { body: { id: job.id, op } });
+        delete S.store.jobs[job.id];
+        S.store.jobs[r.job] = { id: r.job, name: job.name, source: job.source, kind: retry ? undefined : "cleanup", status: "running", log: [] }; saveJobs();
+        m.remove(); followJob(S.store.jobs[r.job]);
+      } catch (err) { toast("❌ " + err.message, 6000); }
+    }
     if (e.target.closest("[data-copypw]")) copyText(job.password);
   });
   document.body.appendChild(m);

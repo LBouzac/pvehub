@@ -194,6 +194,57 @@ srv.install_community({"log": []}, "losint", "zfs", "nas", "vmbr1", "https://exe
 assert 'curl -fsSL https://exemple.test/install.sh' in cmds[-1] and "var_container_storage=zfs" in cmds[-1] and "var_brg=vmbr1" in cmds[-1], cmds
 srv.install_community({"log": []}, "jellyfin", "zfs", "nas", "vmbr1")
 assert "community-scripts/ProxmoxVE/main/ct/jellyfin.sh" in cmds[-1], cmds   # sans URL : script communautaire, comme avant
+# réglages obligatoires : annoncés par le catalogue, refusés s'ils manquent, transmis tels quels au script, absents du journal
+import re, subprocess
+catalogue_avant, srv.CATALOG_FILE = srv.CATALOG_FILE, os.path.join(__import__("tempfile").mkdtemp(), "catalog.json")
+srv.write_json(srv.CATALOG_FILE, {"at": int(srv.time.time()), "items": [{"id": "opencloud", "name": "OpenCloud"}, {"id": "jellyfin", "name": "Jellyfin"}]})
+vrai_pve, srv.pve = srv.pve, lambda *a, **k: []
+par_id = {i["id"]: i for i in srv.r_store({"source": "community"})["items"]}
+srv.pve = vrai_pve
+assert len(par_id["opencloud"]["fields"]) == 3 and "fields" not in par_id["jellyfin"], par_id
+OC = {f"var_opencloud_{n}_fqdn": f"{n}.example.com" for n in ("opencloud", "collabora", "wopi")}
+assert srv.required_vars("opencloud", {**OC, "var_ctid": "1"}) == OC and srv.required_vars("jellyfin", OC) == {}
+lances.clear()
+srv.threading.Thread, srv.EXEC_ENABLED = (lambda target, args, daemon: lances.append(args) or type("T", (), {"start": lambda self: None})()), True
+DEMANDE_OC = {**DEMANDE, "source": "community", "id": "opencloud"}
+for faux in ({}, {**OC, "var_opencloud_wopi_fqdn": " "}, {**OC, "var_opencloud_wopi_fqdn": "192.168.1.5"}, {**OC, "var_opencloud_wopi_fqdn": "a.fr\nb.fr"}):
+    try:
+        srv.r_store_install({**DEMANDE_OC, **faux}); raise AssertionError(f"accepté : {faux}")
+    except srv.ApiError as e:
+        assert e.status == 400, e.status
+assert not lances
+srv.r_store_install({**DEMANDE_OC, **OC})
+assert lances[-1][-1] == OC, lances
+srv.threading.Thread, srv.EXEC_ENABLED, srv.CATALOG_FILE = vrai_thread, exec_avant, catalogue_avant
+# adresse fixe : proposée libre (ni machine éteinte, ni appareil qui répond, ni installation en cours), refusée si prise ou fausse
+RESEAU = [{"iface": "vmbr0", "cidr": "192.168.1.10/24", "gateway": "192.168.1.1"}, {"iface": "vmbr1"}]
+def faux_pve(m, path, params=None, timeout=30):
+    return RESEAU if path.endswith("/network") else [{"node": "pve", "type": "lxc", "vmid": 9}] if path == "/cluster/resources" \
+        else {"net0": "name=eth0,bridge=vmbr0,ip=192.168.1.201/24,gw=192.168.1.1"} if path.endswith("/config") else []
+vrai_rep, srv.pve = srv.answering_ips, faux_pve
+srv.answering_ips = lambda ips: {"192.168.1.1", "192.168.1.202"}
+srv._store_jobs["t"] = {"status": "running", "ip": "192.168.1.203"}
+assert srv.r_store_ip({"node": "pve", "bridge": "vmbr0"}) == {"ip": "192.168.1.204/24", "gateway": "192.168.1.1"}
+assert srv.r_store_ip({"node": "pve", "bridge": "vmbr1"}) == {"ip": "", "gateway": ""}
+for ip, gw, attendu in (("192.168.1.201/24", "192.168.1.1", 409), ("192.168.1.202/24", "192.168.1.1", 409), ("192.168.1.203/24", "192.168.1.1", 409),
+                        ("192.168.1.204", "192.168.1.1", 400), ("192.168.1.255/24", "192.168.1.1", 400), ("192.168.1.204/24", "10.0.0.1", 400),
+                        ("192.168.1.204/24", "", 400), ("192.168.1.204/24,hwaddr=x", "192.168.1.1", 400)):
+    try:
+        srv.chosen_ip({"ip": ip, "gateway": gw}); raise AssertionError(f"accepté : {ip} {gw}")
+    except srv.ApiError as e:
+        assert e.status == attendu, (ip, gw, e.msg)
+assert srv.chosen_ip({}) is None and srv.chosen_ip({"ip": "192.168.1.204/24", "gateway": "192.168.1.1"}) == ("192.168.1.204/24", "192.168.1.1")
+srv.answering_ips = lambda ips: set()   # même la box ne répond pas : le test ne prouve rien, on ne propose rien
+assert srv.r_store_ip({"node": "pve", "bridge": "vmbr0"}) == {"ip": "", "gateway": "192.168.1.1"}
+del srv._store_jobs["t"]
+srv.answering_ips, srv.pve = vrai_rep, vrai_pve
+for champs in srv.CS_REQUIRED.values():
+    assert all(re.fullmatch(r"var_[a-z0-9_]+", f["name"]) and ("options" not in f or f.get("default", "") in ["", *f["options"]]) for f in champs), champs
+PIEGE, job = "a'b\"; $(touch x) `id` é", {"log": []}
+srv.install_community(job, "kometa", "zfs", "nas", "vmbr1", None, {"var_kometa_plex_token": PIEGE})
+assert "touch x" not in " ".join(job["log"]) and "var_kometa_plex_token=…" in job["log"][0], job
+recu = subprocess.run(["bash", "-c", "curl() { echo 'printf %s \"$var_kometa_plex_token\"'; }; export -f curl; " + cmds[-1]], capture_output=True, text=True)
+assert recu.stdout == PIEGE, recu
 srv.run_ssh_stream = vrai_ssh
 
 # rapport du matin : une fois par jour à l'heure choisie ; un état partiel ne fait pas planter la surveillance
@@ -301,6 +352,56 @@ try:
     srv.uninstall({"name": "x", "log": []}, 120, True); raise AssertionError
 except srv.ApiError as e:
     assert "rien n'a été supprimé" in e.msg and not any(c[0] == "DELETE" for c in calls)
+# installation ratée : cause expliquée, conteneur laissé repéré, suppression ou nouvel essai avec les mêmes réglages
+monde = {"g": {101: "mac=A"}, "suppr": [], "echec": True, "etats": []}
+def pve3(m, path, params=None, timeout=30):
+    vmid = next((int(x) for x in path.split("?")[0].split("/") if x.isdigit()), None)
+    if path == "/cluster/resources": return [{"vmid": v, "node": "pve", "type": "lxc", "status": "running", "name": f"ct{v}"} for v in monde["g"]]
+    if path.endswith("/config"): return {"net0": monde["g"][vmid]}
+    if m == "DELETE": monde["suppr"].append(vmid); monde["g"].pop(vmid)
+    return "UPID:x"
+def faux_script(cmd, cb, timeout):
+    monde["cmd"] = cmd
+    monde["g"][104] = f"mac=B{len(monde['suppr'])}"
+    cb("Container ID: 104")
+    if monde["echec"]: cb("Installation failed in container 104 (exit code: 64)")
+    return 1 if monde["echec"] else 0
+garde = (srv.pve, srv.wait_pve_task, srv.run_ssh_stream, srv.run_ssh, srv.threading.Thread, srv.EXEC_ENABLED, srv.CATALOG_FILE)
+srv.pve, srv.wait_pve_task, srv.run_ssh_stream, srv.run_ssh = pve3, lambda n, u: "OK", faux_script, lambda *a, **k: (0, "")
+srv.threading.Thread = lambda target, args, daemon: type("T", (), {"start": lambda self: target(*args)})()   # tout de suite
+srv.EXEC_ENABLED, srv.CATALOG_FILE = True, os.path.join(srv.DATA_DIR, "cat3.json")
+srv._store_requests.clear(); srv._store_jobs.clear()
+srv.write_json(srv.CATALOG_FILE, {"at": int(srv.time.time()), "items": [{"id": "kometa", "name": "Kometa", "cpu": 2, "ram": 2048, "disk": 8}]})
+KO = {**DEMANDE, "source": "community", "id": "kometa", "var_kometa_tmdb_key": "SECRET1", "var_kometa_plex_url": "http://x", "var_kometa_plex_token": "SECRET2",
+      "cpu": "2", "ram": "4096", "disk": ""}
+def rate(**kw): return srv.r_store_job({"id": srv.r_store_install({**KO, **kw})["job"]})
+j = rate()
+assert j["status"] == "error" and j["leftover"] == 104 and j["retry"] and "réglage" in j["error"] and "(code 64)" in j["error"], j
+assert "SECRET" not in srv.json.dumps(j), j                               # lisible par l'app : aucun jeton
+assert "var_ram=4096" in monde["cmd"] and "var_cpu" not in monde["cmd"] and "var_disk" not in monde["cmd"], monde["cmd"]
+k = srv.r_store_job({"id": srv.r_store_failed({"id": j["id"], "op": "cleanup"})["job"]})
+assert k["status"] == "done" and monde["suppr"] == [104] and 101 in monde["g"] and not j["leftover"], (k, monde)
+def refuse(code, **d):
+    try: srv.r_store_failed(d); raise AssertionError(f"accepté : {d}")
+    except srv.ApiError as e: assert e.status == code, (d, e.msg)
+refuse(404, id=j["id"], op="cleanup"); refuse(409, id=j["id"], op="retry"); refuse(404, id="zz", op="retry"); refuse(400, id=j["id"], op="rm")
+j = rate(); monde["echec"] = False                                       # nouvel essai : supprime, réinstalle avec les mêmes valeurs
+r = srv.r_store_job({"id": srv.r_store_failed({"id": j["id"], "op": "retry"})["job"]})
+assert r["status"] == "done" and monde["suppr"] == [104, 104] and "SECRET2" in monde["cmd"] and "var_ram=4096" in monde["cmd"], (r, monde)
+assert not srv._store_requests, srv._store_requests                      # réussi ou nettoyé : plus aucun jeton en mémoire
+monde["g"].pop(104); monde["echec"] = True; j = rate()
+monde["g"][104] = "mac=AUTRE"                                            # l'ID 104 a été repris par une autre machine : on n'y touche pas
+r = srv.r_store_job({"id": srv.r_store_failed({"id": j["id"], "op": "retry"})["job"]})
+assert r["status"] == "error" and "rien n'a été supprimé" in r["error"] and 104 in monde["g"] and monde["suppr"] == [104, 104], (r, monde)
+before = {101, 104}
+assert srv.find_leftover({"vmid": 101}, before) is None                  # existait avant : jamais considéré comme un reste
+for mauvais in ({"ram": "abc"}, {"cpu": "0"}, {"disk": "-5"}, {"ram": "1e9"}):
+    try: srv.chosen_size(mauvais, {}); raise AssertionError(mauvais)
+    except srv.ApiError: pass
+assert "disque" in srv.explain_failure(1, ["E: write error: No space left on device"]) and "(code 1)" in srv.explain_failure(1, [])
+assert all(msg and (pat or codes) for pat, codes, msg in srv.FAILURES)
+srv.pve, srv.wait_pve_task, srv.run_ssh_stream, srv.run_ssh, srv.threading.Thread, srv.EXEC_ENABLED, srv.CATALOG_FILE = garde
+srv._store_requests.clear()
 # conversations Hermes : enregistrement, liste (plus récente d'abord), suppression, validation
 srv.CHATS_FILE = os.path.join(srv.DATA_DIR, "chats.json")
 srv.r_chat_save({"id": "aaaa1111", "title": "  Disque   plein ?  ", "messages": [{"role": "user", "content": "x"}, {"role": "system", "content": "pirate"}]})

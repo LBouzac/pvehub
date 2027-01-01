@@ -326,8 +326,12 @@ Onglet **Apps** → icône de sac en haut à droite.
   1. Choisis une app, vérifie le disque, le stockage des modèles et le réseau proposés, puis **Installer**.
   2. Le script s'exécute **en root sur l'hôte**, avec ses réglages par défaut (« Default Install ») : il crée un
      nouveau conteneur. Le journal défile en direct ; à la fin, l'adresse de l'app s'affiche.
+     Si le script exige des valeurs (domaine, jeton, e-mail…), l'app les demande avant de lancer l'installation.
+     L'adresse IP est **fixe** par défaut : l'app en propose une libre, modifiable. « Automatique » laisse faire ta box.
+     Processeur, mémoire et disque sont préremplis avec les valeurs conseillées ; tu peux les changer.
   3. Tu peux masquer la fenêtre pendant l'installation : elle reste visible en haut du Store.
-  - Pour choisir toi-même les réglages (taille, IP fixe…) : **Copier la commande**, colle-la dans le Shell de
+  - En cas d'échec, l'app dit pourquoi et propose de **réessayer** ou de **supprimer le conteneur** resté là.
+  - Pour choisir les autres réglages : **Copier la commande**, colle-la dans le Shell de
     Proxmox et choisis « Advanced ».
   - Nécessite la section Commandes.
 - **Officiel** : les appliances TurnKey Linux du catalogue de Proxmox (WordPress, Nextcloud, GitLab…), installées

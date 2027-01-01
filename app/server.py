@@ -9,6 +9,7 @@ import hashlib
 import hmac
 import http.client
 import http.cookiejar
+import ipaddress
 import json
 import os
 import re
@@ -2154,7 +2155,7 @@ def turnkey_catalog(node):
         if a.get("section") == "turnkeylinux" and a.get("template"):
             name = re.sub(r"^TurnKey\s+", "", a.get("headline") or a.get("package", ""))
             items.append({"id": a["template"], "name": name, "desc": a.get("description", ""), "site": a.get("infopage"),
-                          "os": a.get("os", ""), "version": a.get("version", ""), "tags": ["officiel"]})
+                          "os": a.get("os", ""), "version": a.get("version", ""), "tags": ["officiel"], "cpu": 2, "ram": 1024, "disk": 8})
     return sorted(items, key=lambda x: x["name"].lower())
 
 
@@ -2169,6 +2170,73 @@ CREATOR_APPS = [
 ]
 
 
+# Réglages sans valeur par défaut : lancé sans terminal, le script s'arrête s'ils manquent (le conteneur, lui, reste créé).
+# shortcut: liste tenue à la main (chaque script les lit à sa façon), à compléter quand un nouveau script en exige.
+RE_FQDN = r"([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,}"
+def _field(name, label, hint="", **extra):  # extra : default, secret, options (liste fermée), re (format exigé par le script)
+    return {"name": name, "label": label, "hint": hint, **extra}
+
+
+CS_REQUIRED = {
+    "apache-tomcat": [_field("var_apache_tomcat_version", "Version de Tomcat", options=["11", "10.1", "9"], default="11"),
+                      _field("var_apache_tomcat_jdk_version", "Version de Java", options=["21", "17"], default="21")],
+    "chirpstack": [_field("var_region", "Région LoRaWAN", "eu868")],
+    "cloudflare-ddns": [_field("var_cf_api_token", "Jeton API Cloudflare", secret=True),
+                        _field("var_cf_domains", "Domaines (séparés par des virgules)", "www.example.com,*.example.com")],
+    "elementsynapse": [_field("var_elementsynapse_server_name", "Nom du serveur Matrix (définitif)", "matrix.example.com")],
+    "forgejo-runner": [_field("var_forgejo_instance", "Adresse de Forgejo", default="https://codeberg.org"),
+                       _field("var_forgejo_runner_uuid", "UUID du runner"),
+                       _field("var_forgejo_runner_token", "Jeton du runner", secret=True)],
+    "kometa": [_field("var_kometa_tmdb_key", "Clé API TMDb", secret=True),
+               _field("var_kometa_plex_url", "Adresse de Plex", "http://192.168.1.10:32400"),
+               _field("var_kometa_plex_token", "Jeton Plex", secret=True)],
+    "mediamanager": [_field("var_mediamanager_admin_email", "E-mail de l'administrateur", "moi@example.com")],
+    "newt": [_field("var_newt_id", "ID du site Pangolin"),
+             _field("var_newt_secret", "Secret du site", secret=True),
+             _field("var_newt_endpoint", "Adresse de Pangolin", "https://pangolin.example.com")],
+    "nextdns": [_field("var_nextdns_profile", "ID du profil NextDNS")],
+    "npmplus": [_field("var_npmplus_tz", "Fuseau horaire", default="Europe/Paris", re=r"[A-Za-z_]+(/[A-Za-z0-9_+-]+)*")],
+    "opencloud": [_field("var_opencloud_opencloud_fqdn", "Domaine d'OpenCloud", "cloud.example.com", re=RE_FQDN),
+                  _field("var_opencloud_collabora_fqdn", "Domaine de Collabora", "collabora.example.com", re=RE_FQDN),
+                  _field("var_opencloud_wopi_fqdn", "Domaine WOPI", "wopi.example.com", re=RE_FQDN)],
+    "pangolin": [_field("var_pangolin_url", "Adresse de Pangolin", "https://pangolin.example.com"),
+                 _field("var_pangolin_email", "E-mail", "moi@example.com")],
+    "pocketid": [_field("var_pocketid_url", "Domaine public", "pocketid.example.com")],
+    "pterodactyl-panel": [_field("var_pterodactyl_panel_admin_email", "E-mail de l'administrateur", "moi@example.com")],
+    # aucune valeur par défaut : c'est à l'utilisateur d'accepter les conditions
+    "splunk-enterprise": [_field("var_splunk_accept_terms", "J'accepte les conditions de Splunk (splunk.com/legal)", options=["yes"])],
+    "tinyauth": [_field("var_tinyauth_app_url", "Adresse de Tinyauth", "https://tinyauth.example.com")],
+    "twingate-connector": [_field("var_twingate_connector_access_token", "Access token", secret=True),
+                           _field("var_twingate_connector_refresh_token", "Refresh token", secret=True),
+                           _field("var_twingate_connector_network", "Nom du réseau Twingate")],
+}
+
+
+def required_vars(slug, d):
+    """Réglages obligatoires de la demande, vérifiés avant de créer quoi que ce soit."""
+    out = {}
+    for f in CS_REQUIRED.get(slug, []):
+        v = str(d.get(f["name"]) or "").strip()
+        if not v:
+            raise ApiError(400, f"Réglage obligatoire : {f['label']}")
+        if len(v) > 4096 or not v.isprintable() or ("options" in f and v not in f["options"]) or ("re" in f and not re.fullmatch(f["re"], v)):
+            raise ApiError(400, f"Valeur invalide : {f['label']}" + (f" (ex. {f['hint']})" if f["hint"] else ""))
+        out[f["name"]] = v
+    return out
+
+
+def chosen_size(d, item):
+    """Ressources demandées : cœurs, mémoire (Mo), disque (Go). Champ vide : la valeur de l'app."""
+    out = {}
+    for k, label, lo, hi in (("cpu", "Processeur", 1, 512), ("ram", "Mémoire", 128, 4 * 1024 ** 2), ("disk", "Disque", 1, 16384)):
+        v = str(d.get(k) or "").strip() or str(item.get(k) or "")
+        if v and not (re.fullmatch(r"[0-9]{1,7}", v) and lo <= int(v) <= hi):
+            raise ApiError(400, f"{label} : un nombre entier entre {lo} et {hi}")
+        if v:
+            out[k] = int(v)
+    return out
+
+
 def r_store(q):
     if q.get("source") == "createur":
         return {"items": [{k: v for k, v in a.items() if k != "script"} for a in CREATOR_APPS], "exec": EXEC_ENABLED}
@@ -2178,7 +2246,8 @@ def r_store(q):
             raise ApiError(400, "Nœud invalide")
         return {"items": turnkey_catalog(node)}
     cat = community_catalog(bool(q.get("refresh")))
-    return {"items": cat.get("items", []), "at": cat.get("at"), "building": _catalog["building"], "error": _catalog["error"],
+    items = [{**i, "fields": CS_REQUIRED[i["id"]]} if i["id"] in CS_REQUIRED else i for i in cat.get("items", [])]
+    return {"items": items, "at": cat.get("at"), "building": _catalog["building"], "error": _catalog["error"],
             "exec": EXEC_ENABLED}
 
 
@@ -2190,10 +2259,83 @@ def r_store_options(_):
             continue
         st = pve("GET", f"/nodes/{n['node']}/storage", {"enabled": 1}) or []
         bridges = [b["iface"] for b in pve("GET", f"/nodes/{n['node']}/network", {"type": "any_bridge"}) or [] if b.get("iface")]
-        out.append({"node": n["node"], "bridges": sorted(bridges) or ["vmbr0"],
+        out.append({"node": n["node"], "bridges": sorted(bridges) or ["vmbr0"], "cpu": n.get("maxcpu"), "ram": n.get("maxmem"),
+                    "free": {s["storage"]: s["avail"] for s in st if s.get("avail") is not None},
                     "rootdir": [s["storage"] for s in st if "rootdir" in (s.get("content") or "") and s.get("active", 1)],
                     "vztmpl": [s["storage"] for s in st if "vztmpl" in (s.get("content") or "") and s.get("active", 1)]})
     return {"nodes": out}
+
+
+# ---------------------------------------------------------------- store : adresse du conteneur
+def configured_ips():
+    """Adresses fixes déjà attribuées : machines (même éteintes) et installations en cours."""
+    out = {j["ip"] for j in list(_store_jobs.values()) if j.get("ip") and j["status"] == "running"}
+    for g in all_guests():
+        try:
+            conf = pve("GET", f"/nodes/{g['node']}/{g['type']}/{g['vmid']}/config", timeout=5) or {}
+        except ApiError:
+            continue  # nœud éteint
+        for k, v in conf.items():
+            if re.fullmatch(r"(net|ipconfig)\d+", k):
+                out.update(re.findall(r"\bip=(\d+(?:\.\d+){3})", str(v)))
+    return out
+
+
+def answering_ips(ips):
+    """Parmi ces adresses, celles qu'un appareil du réseau occupe (ping, ou voisin connu s'il ignore le ping)."""
+    cmd = (f"for i in {' '.join(map(str, ips))}; do (ping -c1 -W1 $i >/dev/null 2>&1 && echo $i) & done; wait; "
+           "ip -4 neigh | awk '/lladdr/{print $1}'")
+    if EXEC_ENABLED:
+        out = run_ssh(cmd, timeout=20)[1]
+    else:
+        try:
+            out = subprocess.run(["sh", "-c", cmd], capture_output=True, text=True, timeout=20).stdout
+        except subprocess.TimeoutExpired:
+            out = ""
+    return set(out.split())
+
+
+def r_store_ip(q):
+    """Propose une adresse fixe libre sur ce pont. ip vide : rien de sûr à proposer (pont sans adresse, réseau non vérifiable)."""
+    node, bridge = str(q.get("node", "")), str(q.get("bridge", ""))
+    if not RE_NODE.match(node):
+        raise ApiError(400, "Nœud invalide")
+    br = next((b for b in pve("GET", f"/nodes/{node}/network") or [] if b.get("iface") == bridge), {})
+    gateway = br.get("gateway") or ""
+    try:
+        host = ipaddress.IPv4Interface(br.get("cidr") or "")
+    except ValueError:
+        return {"ip": "", "gateway": gateway}
+    if not gateway:
+        return {"ip": "", "gateway": ""}
+    # grand réseau : on reste dans la tranche de 256 adresses de l'hôte
+    zone = host.network if host.network.prefixlen >= 24 else ipaddress.IPv4Network(f"{host.ip}/24", strict=False)
+    used = configured_ips() | {gateway, str(host.ip)}
+    free = [i for i in zone.hosts() if str(i) not in used]
+    # .201 à .250 d'abord : les box distribuent rarement ces adresses en DHCP
+    free = sorted(free, key=lambda i: (not 201 <= int(i) % 256 <= 250, int(i)))[:50]
+    busy = answering_ips([gateway, *free])
+    ip = next((i for i in free if str(i) not in busy), None) if gateway in busy else None  # box muette : test non fiable
+    return {"ip": f"{ip}/{host.network.prefixlen}" if ip else "", "gateway": gateway}
+
+
+def chosen_ip(d):
+    """(adresse/préfixe, passerelle) demandées, ou None pour le DHCP."""
+    ip, gateway = str(d.get("ip") or "").strip(), str(d.get("gateway") or "").strip()
+    if not ip:
+        return None
+    try:
+        a, gw = ipaddress.IPv4Interface(ip), ipaddress.IPv4Address(gateway)
+    except ValueError:
+        raise ApiError(400, "Adresse IP ou passerelle invalide (ex. 192.168.1.210/24 et 192.168.1.1)")
+    n = a.network
+    if "/" not in ip or not 8 <= n.prefixlen <= 30 or a.ip in (n.network_address, n.broadcast_address):
+        raise ApiError(400, "Adresse IP invalide : écris-la avec son masque (ex. 192.168.1.210/24)")
+    if gw not in n or gw == a.ip:
+        raise ApiError(400, "La passerelle doit être une autre adresse du même réseau")
+    if str(a.ip) in configured_ips() or str(a.ip) in answering_ips([a.ip]):
+        raise ApiError(409, f"L'adresse {a.ip} est déjà utilisée sur ton réseau")
+    return str(a), str(gw)
 
 
 # ---------------------------------------------------------------- store : installation
@@ -2225,26 +2367,60 @@ def job_log(job, line):
         job["vmid"] = int(m.group(1))
 
 
-def install_community(job, slug, store, tstore, bridge, url=None):
+# Cause probable d'un échec et quoi faire : (motif dans la fin du journal, codes du moteur community-scripts, phrase)
+FAILURES = [
+    (r"no space left on device|ENOSPC", (), "Le disque du conteneur est plein. Supprime-le, puis réinstalle avec un disque plus grand."),
+    (r"", (214,), "Il n'y a pas assez de place sur le stockage choisi. Libère de la place ou choisis-en un autre."),
+    (r"out of memory|heap limit", (134, 137, 243), "Mémoire insuffisante. Supprime le conteneur, puis réinstalle avec plus de mémoire."),
+    (r"", (64, 65), "Il manque un réglage que ce script exige, ou sa valeur est refusée. Mets PVE Hub à jour ; sinon, installe l'app depuis le Shell de Proxmox."),
+    (r"", (254,), "Le script attendait une réponse ou l'a refusée. Installe cette app depuis le Shell de Proxmox (« Copier la commande »)."),
+    (r"API rate limit", (), "GitHub limite le nombre de téléchargements. Attends une heure, puis réessaie."),
+    (r"could not resolve host|temporary failure resolving", (6, 68), "Le conteneur n'arrive pas à trouver les adresses Internet (DNS). Vérifie le DNS de Proxmox et ta box, puis réessaie."),
+    (r"", (7, 117, 118, 121, 122, 123), "Le conteneur n'a pas accès au réseau. Vérifie le pont, l'adresse IP et la passerelle, puis réessaie."),
+    (r"", (18, 22, 28, 35, 52, 56, 75, 115, 124, 222, 223, 250, 251), "Un téléchargement a échoué. C'est souvent passager : réessaie dans quelques minutes."),
+    (r"", (100, 101, 102, 237), "L'installation des paquets du système a échoué. Réessaie ; si ça recommence, le problème vient du script."),
+    (r"", (119, 120, 212, 213, 217, 219, 224), "Le stockage choisi n'accepte pas les conteneurs ou n'est pas accessible. Choisis-en un autre."),
+    (r"", (10, 105, 106, 132, 236, 238), "Cette app n'est pas compatible avec ton serveur ou avec les réglages par défaut (processeur, matériel, version…)."),
+    (r"", (210, 228), "Le cluster Proxmox n'a pas assez de nœuds en ligne pour créer un conteneur."),
+    (r"", (206, 208, 209, 215, 216, 227, 231), "Proxmox n'a pas pu créer ou démarrer le conteneur. La raison est à la fin du journal."),
+    (r"", (150, 151), "L'app est installée mais son service ne démarre pas. La raison est à la fin du journal."),
+    (r"", (255,), "La connexion avec le serveur Proxmox a été coupée, ou une commande Proxmox a échoué. Réessaie."),
+    (r"", (-9,), "L'installation a dépassé 45 minutes et a été arrêtée."),
+]
+
+
+def explain_failure(code, log):
+    end = "\n".join(log[-60:])
+    said = re.findall(r"exit code:? (\d{1,3})\b", end, re.I)  # le code d'origine, quand le script en rend un autre à la fin
+    codes = {code, *(int(c) for c in said[-1:])}
+    why = next((msg for pattern, known, msg in FAILURES if codes & set(known) or (pattern and re.search(pattern, end, re.I))),
+               "Le script s'est arrêté sur une erreur. La raison est à la fin du journal.")
+    return f"{why} (code {said[-1] if said else code})"
+
+
+def install_community(job, slug, store, tstore, bridge, url=None, env=None):
     url = url or f"https://raw.githubusercontent.com/{CS_REPO}/main/ct/{slug}.sh"  # url : script d'une app du créateur
     # mode=default + PHS_SILENT=1 : « installation par défaut », sans question ; les menus whiptail sont aussi
     # évités faute de vrai terminal (stdin fermé). TERM=xterm et non « dumb » : le script commence par « clear »,
     # qui échoue avec TERM=dumb et arrête tout (code 1).
-    script = (f"export TERM=xterm-256color PHS_SILENT=1 mode=default var_container_storage={store} "
-              f"var_template_storage={tstore} var_brg={bridge}; bash -c \"$(curl -fsSL {url})\"")
-    job_log(job, f"$ {script}")
+    env = env or {}
+    script = lambda extra: (f"export TERM=xterm-256color PHS_SILENT=1 mode=default var_container_storage={store} "
+                            f"var_template_storage={tstore} var_brg={bridge}{extra}; bash -c \"$(curl -fsSL {url})\"")
+    job_log(job, "$ " + script("".join(f" {k}=…" for k in env)))  # sans les valeurs : il y a des jetons
+    full = script("".join(f" {k}={shlex.quote(v)}" for k, v in env.items()))
     started = int(time.time())
-    code = run_ssh_stream(f"bash -c {shlex.quote(script)}", lambda l: job_log(job, l), timeout=2700)
+    code = run_ssh_stream(f"bash -c {shlex.quote(full)}", lambda l: job_log(job, l), timeout=2700)
     if code != 0:
         # le script écrit un journal détaillé sur l'hôte : on en montre la fin pour voir la vraie cause
-        _c, out = run_ssh(f"f=$(find /tmp -maxdepth 1 -name 'build-*.log' -newermt @{started - 5} 2>/dev/null | sort | tail -1); "
+        _c, out = run_ssh(f"f=$(find /tmp -maxdepth 1 \\( -name 'build-*.log' -o -name 'create-lxc-*.log' -o -name 'install-*-combined.log' \\) "
+                          f"-newermt @{started - 5} -printf '%T@ %p\\n' 2>/dev/null | sort -n | tail -1 | cut -d' ' -f2-); "
                           "[ -n \"$f\" ] && echo \"— fin de $f —\" && tail -n 25 \"$f\"", timeout=15)
         for l in out.splitlines():
             job_log(job, l)
-        raise ApiError(502, f"Le script s'est arrêté avec le code {code}")
+        raise ApiError(502, explain_failure(code, job["log"]))
 
 
-def install_turnkey(job, node, template, name, store, tstore, bridge):
+def install_turnkey(job, node, template, name, store, tstore, bridge, ip, size):
     have = [c.get("volid", "") for c in pve("GET", f"/nodes/{node}/storage/{tstore}/content", {"content": "vztmpl"}) or []]
     if not any(v.endswith("/" + template) for v in have):
         job_log(job, f"Téléchargement du modèle {template}…")
@@ -2263,8 +2439,9 @@ def install_turnkey(job, node, template, name, store, tstore, bridge):
     password = "".join(secrets.choice("abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789") for _ in range(16))
     params = {"vmid": vmid, "ostemplate": f"{tstore}:vztmpl/{template}", "password": password,
               "hostname": re.sub(r"[^a-z0-9-]", "-", name.lower()).strip("-")[:40] or f"ct{vmid}",
-              "cores": 2, "memory": 1024, "swap": 512, "rootfs": f"{store}:8", "unprivileged": 1, "features": "nesting=1",
-              "net0": f"name=eth0,bridge={bridge},ip=dhcp", "start": 1, "description": f"{name} (TurnKey) — installé par PVE Hub"}
+              "cores": size["cpu"], "memory": size["ram"], "swap": 512, "rootfs": f"{store}:{size['disk']}", "unprivileged": 1, "features": "nesting=1",
+              "net0": f"name=eth0,bridge={bridge}," + (f"ip={ip[0]},gw={ip[1]}" if ip else "ip=dhcp"), "start": 1, "description": f"{name} (TurnKey) — installé par PVE Hub"}
+    job["vmid"] = vmid
     job_log(job, f"Création du conteneur {vmid} ({name})…")
     try:
         upid = pve("POST", f"/nodes/{node}/lxc", params)
@@ -2324,6 +2501,20 @@ def newest_backup(node, vmid):
     return items[-1] if items else None
 
 
+def destroy_guest(job, g):
+    path = f"/nodes/{g['node']}/{g['type']}/{g['vmid']}"
+    if g.get("status") == "running":
+        job_log(job, "Arrêt…")
+        st = wait_pve_task(g["node"], pve("POST", f"{path}/status/stop"))
+        if st != "OK":
+            raise ApiError(502, f"Arrêt : {st}")
+    job_log(job, "Suppression du conteneur et de ses disques…")
+    # purge : le retire aussi des tâches de sauvegarde et de la réplication
+    st = wait_pve_task(g["node"], pve("DELETE", f"{path}?purge=1&destroy-unreferenced-disks=1"))
+    if st != "OK":
+        raise ApiError(502, f"Suppression : {st}")
+
+
 def uninstall(job, vmid, backup):
     g = next((g for g in all_guests() if g["vmid"] == vmid), None)
     if not g:
@@ -2345,16 +2536,7 @@ def uninstall(job, vmid, backup):
         if st != "OK":
             raise ApiError(502, f"Sauvegarde : {st} — rien n'a été supprimé")
         bk = newest_backup(node, vmid)
-    if g.get("status") == "running":
-        job_log(job, "Arrêt…")
-        st = wait_pve_task(node, pve("POST", f"/nodes/{node}/{typ}/{vmid}/status/stop"))
-        if st != "OK":
-            raise ApiError(502, f"Arrêt : {st}")
-    job_log(job, "Suppression du conteneur et de ses disques…")
-    # purge : le retire aussi des tâches de sauvegarde et de la réplication
-    st = wait_pve_task(node, pve("DELETE", f"/nodes/{node}/{typ}/{vmid}?purge=1&destroy-unreferenced-disks=1"))
-    if st != "OK":
-        raise ApiError(502, f"Suppression : {st}")
+    destroy_guest(job, g)
     with _installed_lock:
         inst = read_json(INSTALLED_FILE, {})
         inst.pop(str(vmid), None)
@@ -2416,28 +2598,74 @@ def r_store_restore(d):
     return {"job": job_id}
 
 
+# Installations en cours ou en échec : {id: {"d": la demande, "left": (vmid, net0) du conteneur resté après l'échec}}.
+# À part des jobs, que l'app peut lire : la demande contient des jetons. En mémoire seulement.
+_store_requests = {}
+
+
+def find_leftover(job, before):
+    """Conteneur créé par cette installation ratée : (vmid, net0), ou None au moindre doute."""
+    new = {g["vmid"]: g for g in all_guests() if g["vmid"] not in before and g.get("type") == "lxc"}
+    alone = not any(j is not job and j["status"] == "running" for j in list(_store_jobs.values()))
+    vmid = job.get("vmid") if job.get("vmid") in new else next(iter(new)) if len(new) == 1 and alone and not job.get("vmid") else None
+    if not vmid:
+        return None
+    net0 = (pve("GET", f"/nodes/{new[vmid]['node']}/lxc/{vmid}/config") or {}).get("net0")
+    return (vmid, net0) if net0 else None
+
+
+def remove_leftover(job, req):
+    if not req.get("left"):
+        return
+    vmid, net0 = req["left"]
+    g = next((g for g in all_guests() if g["vmid"] == vmid), None)
+    if g:
+        # Proxmox réutilise les ID : l'adresse MAC de net0 prouve que c'est toujours le même conteneur
+        if g.get("type") != "lxc" or (pve("GET", f"/nodes/{g['node']}/lxc/{vmid}/config") or {}).get("net0") != net0:
+            raise ApiError(409, f"La machine {vmid} n'est plus celle de cette installation : rien n'a été supprimé")
+        destroy_guest(job, g)
+    req["left"] = None
+
+
 def run_store_job(job, kind, *args):
+    req, before, error = _store_requests.get(job.get("id")), None, None
     try:
         if kind == "uninstall":
             uninstall(job, *args)
         elif kind == "restore":
             restore_app(job, *args)
+        elif kind == "cleanup":
+            remove_leftover(job, req)
         else:
+            if kind == "retry":
+                remove_leftover(job, req)
+                _name, ip, (kind, *args) = prepare_install(req["d"])  # après le nettoyage : l'adresse fixe est de nouveau libre
+                job["ip"] = ip
             before = {g["vmid"] for g in all_guests()}
             (install_community if kind == "community" else install_turnkey)(job, *args)
             remember_install(job, before)
-        job["status"] = "done"
+        _store_requests.pop(job.get("id"), None)
     except ApiError as e:
-        job.update(status="error", error=e.msg)
+        error = e.msg
     except Exception as e:  # noqa: BLE001
-        job.update(status="error", error=str(e)[:200])
+        error = str(e)[:200]
+    if error is not None and req:
+        try:
+            if before is not None:
+                req["left"] = find_leftover(job, before)
+        except ApiError:
+            pass  # Proxmox injoignable : pas de bouton de suppression
+        job.update(retry=True, leftover=req["left"][0] if req.get("left") else None)
+    # l'état en dernier : l'app cesse de suivre le travail dès qu'il n'est plus « running »
+    job.update({"status": "done"} if error is None else {"error": error, "status": "error"})
     job_log(job, "✓ Terminé" if job["status"] == "done" else f"✕ {job.get('error')}")
-    verb = {"uninstall": "désinstallé", "restore": "réinstallé"}.get(kind, "installé")
+    verb = {"uninstall": "désinstallé", "restore": "réinstallé", "cleanup": "nettoyé après échec"}.get(kind, "installé")
     log_event("store", f"{job['name']} {verb}" if job["status"] == "done" else f"{job['name']} : échec",
               job.get("error") or (f"Conteneur {job['vmid']}" if job.get("vmid") else ""))
 
 
-def r_store_install(d):
+def prepare_install(d):
+    """Vérifie la demande ; rend (nom, adresse fixe ou None, arguments de run_store_job)."""
     source, item_id = d.get("source"), str(d.get("id", ""))
     node, store, tstore, bridge = str(d.get("node", "")), str(d.get("storage", "")), str(d.get("tstorage", "")), str(d.get("bridge", ""))
     if not RE_NODE.match(node) or not RE_STORE.match(store) or not RE_STORE.match(tstore) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,30}", bridge):
@@ -2448,26 +2676,58 @@ def r_store_install(d):
         item = next((i for i in read_json(CATALOG_FILE, {}).get("items", []) if i["id"] == item_id), None)
         if not item or not RE_SLUG.match(item_id):
             raise ApiError(404, "Script inconnu")
-        args = ("community", item_id, store, tstore, bridge)
+        env = required_vars(item_id, d)
+        env.update({f"var_{k}": str(v) for k, v in chosen_size(d, item).items() if v != item.get(k)})
+        ip = chosen_ip(d)
+        if ip:
+            env.update(var_net=ip[0], var_gateway=ip[1])
+        args = ("community", item_id, store, tstore, bridge, None, env)
     elif source == "createur":
         if not EXEC_ENABLED:
             raise ApiError(403, "Active la section Commandes pour installer des scripts sur le serveur")
         item = next((i for i in CREATOR_APPS if i["id"] == item_id), None)
         if not item:
             raise ApiError(404, "App inconnue")
+        ip = None  # ces scripts créent leur conteneur en DHCP
         args = ("community", item_id, store, tstore, bridge, item["script"])
     elif source == "turnkey":
         item = next((i for i in turnkey_catalog(node) if i["id"] == item_id), None)
         if not item:
             raise ApiError(404, "Modèle inconnu")
-        args = ("turnkey", node, item_id, item["name"], store, tstore, bridge)
+        ip = chosen_ip(d)
+        args = ("turnkey", node, item_id, item["name"], store, tstore, bridge, ip, chosen_size(d, item))
     else:
         raise ApiError(400, "Source inconnue")
+    return item["name"], ip[0].split("/")[0] if ip else None, args
+
+
+def start_store_job(req, job, *args):
     job_id = secrets.token_hex(6)
-    _store_jobs[job_id] = job = {"id": job_id, "source": source, "name": item["name"], "status": "running",
-                                 "at": int(time.time()), "log": []}
+    _store_requests[job_id] = req
+    _store_jobs[job_id] = job = {"id": job_id, "status": "running", "at": int(time.time()), "log": [], **job}
     threading.Thread(target=run_store_job, args=(job, *args), daemon=True).start()
     return {"job": job_id}
+
+
+def r_store_install(d):
+    name, ip, args = prepare_install(d)
+    return start_store_job({"d": d}, {"source": d["source"], "name": name, "ip": ip}, *args)
+
+
+def r_store_failed(d):
+    """Après un échec : op=cleanup supprime le conteneur resté là, op=retry le supprime et réinstalle avec les mêmes réglages."""
+    op, old = d.get("op"), _store_jobs.get(str(d.get("id", "")))
+    if op not in ("cleanup", "retry"):
+        raise ApiError(400, "Action inconnue")
+    if not old or old["status"] != "error":
+        raise ApiError(404, "Cet échec n'est plus connu (PVE Hub a peut-être redémarré)")
+    if op == "cleanup" and not old.get("leftover"):
+        raise ApiError(404, "Aucun conteneur à supprimer")
+    req = _store_requests.pop(old["id"], None)  # retiré d'un coup : deux appuis ne lancent qu'une action
+    if not req:
+        raise ApiError(409, "Déjà fait")
+    old.update(retry=False, leftover=None)
+    return start_store_job(req, {"source": old["source"], "name": old["name"], **({"kind": "cleanup"} if op == "cleanup" else {})}, op)
 
 
 def r_store_uninstall(d):
@@ -3276,7 +3536,9 @@ ROUTES = {
     ("GET", "/api/reports"): r_reports,
     ("GET", "/api/store"): r_store,
     ("GET", "/api/store/options"): r_store_options,
+    ("GET", "/api/store/ip"): r_store_ip,
     ("POST", "/api/store/install"): r_store_install,
+    ("POST", "/api/store/failed"): r_store_failed,
     ("GET", "/api/store/job"): r_store_job,
     ("POST", "/api/report/now"): r_report_now,
     ("GET", "/api/version"): r_version,

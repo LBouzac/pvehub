@@ -423,7 +423,8 @@ func resources(_ i: J) -> String {
      i.disk.int > 0 ? "\(i.disk.int) Go disque" : ""].filter { !$0.isEmpty }.joined(separator: " · ")
 }
 func jobWord(_ kind: String) -> (String, String) {
-    kind == "uninstall" ? ("Désinstallation", "Désinstallé") : kind == "restore" ? ("Réinstallation", "Réinstallé") : ("Installation", "Installé")
+    kind == "uninstall" ? ("Désinstallation", "Désinstallé") : kind == "restore" ? ("Réinstallation", "Réinstallé")
+        : kind == "cleanup" ? ("Suppression", "Supprimé") : ("Installation", "Installé")
 }
 
 struct StoreItemSheet: View {
@@ -439,8 +440,18 @@ struct StoreItemSheet: View {
     @State private var storage = ""
     @State private var tstorage = ""
     @State private var bridge = ""
+    @State private var vals: [String: String] = [:]  // réglages obligatoires du script (item.fields)
+    @State private var size: [String: String] = [:]  // cpu, ram (Mo), disk (Go) : préremplis avec ceux de l'app
+    @State private var fixedIp = true  // adresse fixe (proposée par le serveur) ou DHCP
+    @State private var ip = ""
+    @State private var gateway = ""
+    @State private var ipBusy = false
+    @State private var ipFound = false
     @State private var busy = false
 
+    private var hasIp: Bool { src != "createur" }  // les apps du créateur sont toujours en DHCP
+    private var ipReady: Bool { !hasIp || !fixedIp || (!ip.isEmpty && !gateway.isEmpty) }
+    private var filled: Bool { item.fields.arr.allSatisfy { !(vals[$0.name.str] ?? "").trimmingCharacters(in: .whitespaces).isEmpty } }
     private var community: Bool { src == "community" }
     private var script: Bool { src != "turnkey" }  // community et createur : un script lancé en root sur l'hôte
     private var o: J? { opts?.first { $0.node.str == node } ?? opts?.first }
@@ -461,9 +472,14 @@ struct StoreItemSheet: View {
                     if !item.desc.str.isEmpty { Text(item.desc.str) }
                 }
                 Section {
-                    LabeledContent(community ? "Ressources par défaut" : "Ressources", value: script ? (resources(item).isEmpty ? "—" : resources(item)) : "2 cœurs · 1 Go · 8 Go disque")
+                    if src == "createur" { LabeledContent("Ressources", value: resources(item).isEmpty ? "—" : resources(item)) }
                     LabeledContent("Système", value: item.os.str.isEmpty ? "—" : item.os.str)
                     if script { LabeledContent("Catégories", value: item.tags.strs.isEmpty ? "—" : item.tags.strs.joined(separator: ", ")) }
+                }
+                if !item.fields.arr.isEmpty {
+                    Section {
+                        ForEach(item.fields.arr, id: \.name.str) { requiredField($0) }
+                    } header: { Text("Réglages obligatoires") } footer: { Text("Cette app ne peut pas s'installer sans ces valeurs.") }
                 }
                 Section {
                     if let opts {
@@ -477,9 +493,37 @@ struct StoreItemSheet: View {
                          : script ? "Le script d'installation de l'app s'exécute en root sur ton serveur et crée un nouveau conteneur (environ 5 à 10 minutes). Lis la fin du journal : elle donne l'adresse et, s'il y en a un, le mot de passe."
                                    : "Proxmox télécharge le modèle puis crée et démarre un nouveau conteneur. Un mot de passe root sera généré.")
                 }
+                if src != "createur" {
+                    Section {
+                        sizeField("Cœurs", "cpu"); sizeField("Mémoire (Mo)", "ram"); sizeField("Disque (Go)", "disk")
+                    } header: { Text("Ressources") } footer: {
+                        VStack(alignment: .leading, spacing: 4) {
+                            if !resources(item).isEmpty { Text("Conseillé : \(resources(item)).") }
+                            if ["cpu", "ram", "disk"].contains(where: { k in Int(size[k] ?? "").map { $0 < item[k].int } ?? false }) {
+                                Text("En dessous, l'installation peut échouer.").bold()
+                            }
+                            if let free = o?.free[storage].opt, (Double(size["disk"] ?? "") ?? 0) * 1_073_741_824 > free {
+                                Text("Il ne reste que \(fb(free)) sur \(storage).").foregroundStyle(.red)
+                            }
+                        }
+                    }
+                }
+                if hasIp && opts != nil {
+                    Section {
+                        Picker("Type", selection: $fixedIp) { Text("Fixe").tag(true); Text("Automatique (DHCP)").tag(false) }
+                        if fixedIp {
+                            LabeledContent("Adresse") { ipField("192.168.1.210/24", $ip) }
+                            LabeledContent("Passerelle") { ipField("192.168.1.1", $gateway) }
+                        }
+                    } header: { Text("Adresse IP") } footer: {
+                        Text(!fixedIp ? "Ta box choisit l'adresse : elle peut changer." : ipBusy ? "Recherche d'une adresse libre…"
+                             : ipFound ? "Cette adresse est libre en ce moment. Tu peux la modifier ; choisis-la hors de la plage DHCP de ta box."
+                                       : "Aucune adresse à proposer sur ce réseau : saisis-la, ou choisis Automatique.")
+                    }
+                }
                 Section {
                     Button { Task { await install() } } label: { HStack { Spacer(); Text("Installer").bold(); Spacer() } }
-                        .disabled(!canInstall || busy)
+                        .disabled(!canInstall || !filled || !ipReady || busy)
                 } footer: {
                     if script && !exec { Text("Active la section Commandes pour installer depuis l'app.") }
                 }
@@ -495,7 +539,52 @@ struct StoreItemSheet: View {
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Fermer") { dismiss() } } }
             .task { await loadOpts() }
             .onChange(of: node) { _, _ in pickDefaults() }
+            .task(id: "\(node)|\(bridge)") { await suggestIp() }
         }
+    }
+
+    @ViewBuilder private func requiredField(_ f: J) -> some View {
+        let value = Binding(get: { vals[f.name.str] ?? "" }, set: { vals[f.name.str] = $0 })
+        if !f.options.arr.isEmpty {
+            Picker(f.label.str, selection: value) {
+                if f["default"].str.isEmpty { Text("Choisir…").tag("") }
+                ForEach(f.options.strs, id: \.self) { Text($0 == "yes" ? "Oui" : $0).tag($0) }
+            }
+        } else {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(f.label.str).font(.subheadline).foregroundStyle(.secondary)
+                Group {
+                    if f.secret.bool { SecureField("", text: value) } else { TextField(f.hint.str, text: value) }
+                }
+                .textInputAutocapitalization(.never).autocorrectionDisabled()
+                .accessibilityLabel(f.label.str)
+            }
+        }
+    }
+
+    private func sizeField(_ label: String, _ k: String) -> some View {
+        LabeledContent(label) {
+            TextField("par défaut", text: Binding(get: { size[k] ?? "" }, set: { size[k] = $0 }))
+                .multilineTextAlignment(.trailing).keyboardType(.numberPad)
+        }
+    }
+
+    private func ipField(_ hint: String, _ value: Binding<String>) -> some View {
+        TextField(ipBusy ? "recherche…" : hint, text: value)
+            .multilineTextAlignment(.trailing).keyboardType(.numbersAndPunctuation)
+            .textInputAutocapitalization(.never).autocorrectionDisabled()
+    }
+
+    /// Relancé (et le précédent annulé) à chaque changement de nœud ou de pont
+    private func suggestIp() async {
+        guard hasIp, !node.isEmpty, !bridge.isEmpty else { return }
+        ip = ""; gateway = ""; ipFound = false; ipBusy = true
+        let r = try? await API.shared.get("/api/store/ip", ["node": node, "bridge": bridge])
+        if Task.isCancelled { return }
+        ipBusy = false
+        if ip.isEmpty { ip = r?.ip.str ?? ""; ipFound = !ip.isEmpty }  // sinon l'utilisateur n'a pas attendu
+        if gateway.isEmpty { gateway = r?.gateway.str ?? "" }
+        if ip.isEmpty { fixedIp = false }
     }
 
     private func picker(_ label: String, _ values: [String], _ sel: Binding<String>) -> some View {
@@ -509,6 +598,8 @@ struct StoreItemSheet: View {
     }
 
     private func loadOpts() async {
+        for f in item.fields.arr where vals[f.name.str] == nil { vals[f.name.str] = f["default"].str }
+        if size.isEmpty { for k in ["cpu", "ram", "disk"] where item[k].int > 0 { size[k] = item[k].str } }
         if let cached = hub.storeOpts { opts = cached } else {
             do { hub.storeOpts = try await API.shared.get("/api/store/options").nodes.arr; opts = hub.storeOpts }
             catch { hub.fail(error); dismiss(); return }
@@ -529,8 +620,12 @@ struct StoreItemSheet: View {
         busy = true
         defer { busy = false }
         do {
-            let r = try await API.shared.post("/api/store/install", ["source": src, "id": item.id, "node": o?.node.str ?? node,
-                                                                    "storage": storage, "tstorage": tstorage, "bridge": bridge])
+            var body: [String: Any] = vals
+            body.merge(["source": src, "id": item.id, "node": o?.node.str ?? node,
+                        "storage": storage, "tstorage": tstorage, "bridge": bridge]) { _, new in new }
+            if src != "createur" { body.merge(size) { _, new in new } }
+            if hasIp && fixedIp { body["ip"] = ip; body["gateway"] = gateway }
+            let r = try await API.shared.post("/api/store/install", body)
             hub.addJob(["id": r.job.str, "name": item.name.str, "source": src, "status": "running", "log": [Any]()])
             dismiss()
             onJob(r.job.str)
@@ -543,7 +638,7 @@ struct JobSheet: View {
     @EnvironmentObject var hub: Hub
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
-    let jobId: String
+    @State var jobId: String  // remplacé par le nouveau travail après « Réessayer » ou « Supprimer »
 
     private var job: J { J(hub.storeJobs[jobId] ?? [:]) }
 
@@ -567,8 +662,18 @@ struct JobSheet: View {
                 } footer: {
                     if !job.password.str.isEmpty && done {
                         Text("Dernière étape : dans Proxmox, ouvre la Console du conteneur \(job.vmid.str) et connecte-toi en root avec ce mot de passe. L'assistant TurnKey te demande alors les mots de passe de l'application et termine sa configuration. Note ce mot de passe : il ne sera plus affiché.")
-                    } else if done && job.status.str == "done" {
+                    } else if done && job.status.str == "done" && job.kind.str != "cleanup" {
                         Text(un ? "Avec une sauvegarde, l'app reste réinstallable depuis le Store (section « Désinstallées »)." : "L'app apparaîtra dans l'onglet Apps (Modifier → toucher l'app pour la désinstaller).")
+                    }
+                }
+                if job.status.str == "error" && (job.retry.bool || job.leftover.int > 0) {
+                    Section {
+                        if job.retry.bool { Button("Réessayer avec les mêmes réglages") { Task { await failed("retry") } } }
+                        if job.leftover.int > 0 {
+                            Button("Supprimer le conteneur \(job.leftover.str)", role: .destructive) { Task { await failed("cleanup") } }
+                        }
+                    } footer: {
+                        if job.leftover.int > 0 { Text("L'installation ratée a laissé le conteneur \(job.leftover.str). « Réessayer » le supprime d'abord.") }
                     }
                 }
                 Section("Journal") {
@@ -586,8 +691,21 @@ struct JobSheet: View {
             .navigationTitle(job.name.str)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button(done ? "OK" : "Masquer") { dismiss() } } }
-            .task { await poll() }
+            .task(id: jobId) { await poll() }
         }
+    }
+
+    private func failed(_ op: String) async {
+        let old = job, retry = op == "retry", left = old.leftover.str
+        guard await Dialog.confirm(retry ? "Réessayer \(old.name.str) ?" : "Supprimer le conteneur \(left) ?",
+                                   left.isEmpty ? nil : "Le conteneur \(left) et ses disques seront supprimés définitivement.",
+                                   retry ? "Réessayer" : "Supprimer", danger: !left.isEmpty) else { return }
+        do {
+            let r = try await API.shared.post("/api/store/failed", ["id": old.id, "op": op])
+            hub.storeJobs[old.id] = nil
+            hub.addJob(["id": r.job.str, "name": old.name.str, "source": old.source.str, "kind": retry ? "" : op, "status": "running", "log": [Any]()])
+            jobId = r.job.str
+        } catch { hub.fail(error, seconds: 6) }
     }
 
     private func poll() async {
