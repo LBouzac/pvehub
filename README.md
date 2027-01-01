@@ -38,6 +38,8 @@ Petite app web pour piloter ton Proxmox depuis le téléphone, avec un assistant
 - **Sécurité** : appareils connectés et déconnexion à distance, mot de passe modifiable, alerte en cas de mot de passe
   incorrect
 - **Confort** : mise à jour de l'app en un tap, thèmes clair et sombre, couleurs au choix, version ordinateur
+- **Apps natives** (facultatives) : [Android](android/README.md), à installer depuis les
+  [versions du dépôt](https://github.com/LBouzac/pvehub/releases), et [iPhone](ios/README.md)
 
 Ultra léger : un conteneur Alpine Linux (64 Mo de RAM alloués, environ 30 Mo utilisés, 1 Go de disque), Python et deux
 petits paquets (chiffrement des notifications et fuseaux horaires). Le serveur surveille en continu pour les alertes ;
@@ -95,7 +97,7 @@ Conseil : réserve cette IP dans ta box (bail DHCP fixe) pour que l'adresse de l
 ## 3. Brancher un assistant IA
 
 L'assistant est facultatif : sans fournisseur, son onglet et ses boutons n'apparaissent pas. Tout se règle dans
-**Réglages → Assistant** (web et app iPhone) :
+**Réglages → Assistant** (web, iPhone et Android) :
 
 - **Ajouter un fournisseur** : choisis le type (Claude, OpenAI, Gemini, DeepSeek, Mistral, Qwen, OpenRouter, Ollama,
   Hermes, ou « Autre » pour toute API compatible OpenAI), colle ta clé, puis OK. PVE Hub teste aussitôt (« ✅ Ça
@@ -239,7 +241,8 @@ Si `pct set` répond que `dev0` n'existe pas, ignore : le réglage n'avait pas �
 
 ### Notifications sur le téléphone
 
-Les notifications ont besoin de l'adresse HTTPS (Tailscale, ci-dessus). Sur iPhone : iOS 16.4 ou plus récent.
+Avec l'app Android, suis plutôt [ces étapes](android/README.md#alertes). Pour la version web, les notifications ont
+besoin de l'adresse HTTPS (Tailscale, ci-dessus). Sur iPhone : iOS 16.4 ou plus récent.
 
 1. Mets PVE Hub à jour (roue dentée → Mise à jour) : la mise à jour installe le module de chiffrement nécessaire.
 2. Sur le téléphone, ouvre l'adresse **HTTPS** et ajoute-la à l'écran d'accueil (Partager → Sur l'écran d'accueil).

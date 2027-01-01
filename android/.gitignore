@@ -1,0 +1,7 @@
+build/
+.gradle/
+.kotlin/
+local.properties
+# clé de signature : hors git, voir README.md
+keystore.properties
+*.jks
